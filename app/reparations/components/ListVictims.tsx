@@ -2047,6 +2047,7 @@ const ListVictims: React.FC<ReglagesProps> = ({ mockCategories, agentReparation,
             {/* Modal détail victime */}
             {showVictimModal && selectedVictim && (
                 <VictimDetailModal
+                    key={selectedVictim.id}
                     victim={selectedVictim}
                     initialTab={victimInitialTab}
                     mention={effectiveMention}

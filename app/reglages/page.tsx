@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CloudUpload,
   Trash2,
@@ -25,7 +25,8 @@ import { syncPendingVictimPhotos, syncPendingVictimPhotosForVictim } from '@/app
 import { getAllPendingContracts, getPendingTargetType, type PendingContract } from '@/app/utils/contractsCache';
 import { mpuContractReviewMessage, syncPendingContracts } from '@/app/utils/contractsSyncService';
 import { authenticatedFetch, getAuthToken } from '@/app/utils/authFetch';
-import { getAllPendingVictimUpdates } from '@/app/utils/victimUpdatesCache';
+import { getAllPendingVictimUpdates, VICTIM_UPDATES_CHANGED, type PendingVictimUpdate } from '@/app/utils/victimUpdatesCache';
+import { getVictimsFromCache } from '@/app/utils/victimsCache';
 import { syncPendingVictimUpdates } from '@/app/utils/victimUpdatesSyncService';
 import { syncPendingPlanVieForms } from '@/app/utils/planVieSyncService';
 import type { SyncProgress } from '@/app/utils/syncProgress';
@@ -69,6 +70,21 @@ type QueueSyncProgress = SyncProgress & {
   blockage?: string;
 };
 
+const campFieldLabels: Record<string, string> = {
+  nomAbris: 'Nom de l’abri',
+  numeroAbris: 'Numéro de l’abri',
+  nomConjoint: 'Nom du conjoint',
+  nombreEnfants: 'Nombre d’enfants',
+  nomsEnfants: 'Noms des enfants',
+};
+
+function pendingUpdateLabel(update: PendingVictimUpdate): string {
+  const fields = Object.keys(update.payload?.variablesSpecifiques ?? {}).map(key => campFieldLabels[key]).filter(Boolean);
+  if (update.payload?.status !== undefined) fields.push('Statut');
+  if (update.payload?.photo !== undefined) fields.push('Photo');
+  return fields.join(', ') || 'Informations de la victime';
+}
+
 const ReglagesPage = () => {
   const [pendingForms, setPendingForms] = useState<PendingForm[]>([]);
   const [loading, setLoading] = useState(true);
@@ -106,7 +122,10 @@ const ReglagesPage = () => {
   const [contractsSyncing, setContractsSyncing] = useState(false);
   const [contractsSyncProgress, setContractsSyncProgress] = useState<SyncProgress | null>(null);
   const [syncingQueueType, setSyncingQueueType] = useState<string | null>(null);
-  const [queueCounts, setQueueCounts] = useState({ updates: 0, photos: 0, documents: 0, contracts: 0, consents: 0 });
+  const [queueCounts, setQueueCounts] = useState({ photos: 0, documents: 0, contracts: 0, consents: 0 });
+  const [pendingUpdates, setPendingUpdates] = useState<PendingVictimUpdate[] | null>(null);
+  const [updateQueueError, setUpdateQueueError] = useState(false);
+  const updateQueueRead = useRef(0);
   const [queueSyncProgress, setQueueSyncProgress] = useState<QueueSyncProgress | null>(null);
   const [contractsSyncResult, setContractsSyncResult] = useState<{
     total: number;
@@ -129,42 +148,12 @@ const ReglagesPage = () => {
 
   const getVictimsCacheMap = async (): Promise<Map<number, string>> => {
     const map = new Map<number, string>();
-    try {
-      const VICTIMS_DB_NAME = 'VictimsCache';
-      const VICTIMS_DB_VERSION = 2;
-      const VICTIMS_STORE_NAME = 'victims';
-      const cacheKey = 'all-victims-cache';
-
-      const db: IDBDatabase = await new Promise((resolve, reject) => {
-        const request = indexedDB.open(VICTIMS_DB_NAME, VICTIMS_DB_VERSION);
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve(request.result);
-      });
-
-      const storeExists = db.objectStoreNames.contains(VICTIMS_STORE_NAME);
-      if (!storeExists) {
-        db.close();
-        return map;
-      }
-
-      const entry = await new Promise<any | undefined>((resolve, reject) => {
-        const tx = db.transaction([VICTIMS_STORE_NAME], 'readonly');
-        const store = tx.objectStore(VICTIMS_STORE_NAME);
-        const req = store.get(cacheKey);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-
-      const data = Array.isArray(entry?.data) ? entry.data : [];
-      for (const v of data) {
-        const id = v?.id;
-        if (typeof id !== 'number') continue;
-        const name = formatVictimName(v);
-        if (name) map.set(id, name);
-      }
-      db.close();
-    } catch {
-      // ignore
+    const cached = await getVictimsFromCache('all-victims-cache').catch(() => null);
+    for (const victim of cached?.data ?? []) {
+      const id = victim?.id;
+      if (typeof id !== 'number') continue;
+      const name = formatVictimName(victim);
+      if (name) map.set(id, name);
     }
     return map;
   };
@@ -317,16 +306,28 @@ const ReglagesPage = () => {
     }
   };
 
-  const loadQueueCounts = async () => {
+  const loadPendingUpdates = async () => {
+    const request = ++updateQueueRead.current;
     try {
-      const [updates, photos, docs, contracts] = await Promise.all([
-        getAllPendingVictimUpdates(),
+      const updates = await getAllPendingVictimUpdates();
+      if (request !== updateQueueRead.current) return;
+      setPendingUpdates(updates);
+      setUpdateQueueError(false);
+    } catch {
+      if (request !== updateQueueRead.current) return;
+      setPendingUpdates(null);
+      setUpdateQueueError(true);
+    }
+  };
+
+  const loadOtherQueueCounts = async () => {
+    try {
+      const [photos, docs, contracts] = await Promise.all([
         getPendingVictimPhotosSummary(),
         getPendingVictimDocsSummary(),
         getAllPendingContracts(),
       ]);
       setQueueCounts({
-        updates: updates.length,
         photos: photos.pendingRecords,
         documents: docs.pendingRecords,
         contracts: contracts.filter((item) => getPendingTargetType(item) === 'contrat').length,
@@ -336,6 +337,8 @@ const ReglagesPage = () => {
       console.error('[Reglages] Erreur de lecture des files hors ligne:', error);
     }
   };
+
+  const loadQueueCounts = () => Promise.all([loadPendingUpdates(), loadOtherQueueCounts()]);
 
   const syncQueueType = async (type: 'updates' | 'photos' | 'documents' | 'contracts' | 'consents' | 'forms') => {
     if (!online || !getAuthToken()) {
@@ -358,6 +361,7 @@ const ReglagesPage = () => {
     };
     const counts: Record<typeof type, number> = {
       ...queueCounts,
+      updates: pendingUpdates?.length ?? 0,
       forms: pendingForms.length,
     };
     const label = labels[type];
@@ -468,10 +472,13 @@ const ReglagesPage = () => {
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(VICTIM_UPDATES_CHANGED, loadPendingUpdates);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(VICTIM_UPDATES_CHANGED, loadPendingUpdates);
+      updateQueueRead.current++;
       window.clearInterval(queueRefresh);
     };
   }, []);
@@ -482,7 +489,7 @@ const ReglagesPage = () => {
       const [docs, photos] = await Promise.all([getPendingVictimDocsSummary(), getPendingVictimPhotosSummary()]);
       const rowsByVictim = new Map<number, PendingVictimRow>();
 
-      const cacheMap = await getVictimsCacheMap();
+      const cacheMap = docs.rows.length || photos.rows.length ? await getVictimsCacheMap() : new Map<number, string>();
 
       setPendingVictimCacheInfo({
         docsPending: docs.pendingRecords,
@@ -1096,7 +1103,7 @@ const ReglagesPage = () => {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {([
-                  ['updates', 'Informations et détails du camp', queueCounts.updates],
+                  ['updates', 'Informations et détails du camp', pendingUpdates?.length ?? null],
                   ['photos', 'Photos', queueCounts.photos],
                   ['documents', 'Pièces d’identité et documents', queueCounts.documents],
                   ['contracts', 'Contrats', queueCounts.contracts],
@@ -1106,14 +1113,16 @@ const ReglagesPage = () => {
                   <div key={type} className="flex items-center justify-between gap-3 rounded-lg border border-gray-200 p-3">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium text-gray-800">{label}</div>
-                      <div className={`text-xs ${count > 0 ? 'text-amber-700' : 'text-green-700'}`}>
-                        {count} élément{count > 1 ? 's' : ''} en attente
+                      <div className={`text-xs ${count === null ? 'text-gray-600' : count > 0 ? 'text-amber-700' : 'text-green-700'}`}>
+                        {count === null
+                          ? (updateQueueError ? 'Lecture des données locales impossible' : 'Lecture des données locales…')
+                          : `${count} élément${count > 1 ? 's' : ''} en attente`}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => syncQueueType(type)}
-                      disabled={!online || !tokenPresent || count === 0 || syncingQueueType !== null}
+                      disabled={!online || !tokenPresent || !count || syncingQueueType !== null}
                       className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#901c67] px-3 py-2 text-xs font-semibold text-white hover:bg-[#761652] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <CloudUpload size={14} className={syncingQueueType === type ? 'animate-pulse' : ''} />
@@ -1172,7 +1181,7 @@ const ReglagesPage = () => {
                       if (next) await loadPendingVictimMedia(1);
                     }}
                     className="flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 hover:border-gray-400 transition-all font-medium shadow-sm"
-                    title="Afficher les données victimes (photos/docs) non synchronisées"
+                    aria-expanded={showVictimPending}
                   >
                     <FileText size={18} />
                     Données non synchronisées
@@ -1182,9 +1191,25 @@ const ReglagesPage = () => {
 
               {showVictimPending && (
                 <div className="mt-4 border-t border-gray-200 pt-4">
+                  {pendingUpdates && pendingUpdates.length > 0 && (
+                    <section className="mb-4">
+                      <h3 className="mb-2 text-sm font-semibold text-gray-800">Informations et détails du camp en attente</h3>
+                      <ul className="max-h-64 divide-y overflow-y-auto rounded-lg border border-gray-200">
+                        {pendingUpdates.map(update => (
+                          <li key={update.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2">
+                            <div className="text-sm text-gray-800">
+                              <span className="font-semibold">Victime n° {update.victimId}</span>
+                              <p className="text-gray-600">{pendingUpdateLabel(update)}</p>
+                            </div>
+                            <span className="text-xs text-gray-600">{new Date(update.createdAt).toLocaleString('fr-FR')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="text-sm text-gray-700 font-medium">
-                      Victimes en attente: <span className="font-semibold">{pendingVictimTotal}</span>
+                      Victimes avec photos ou documents en attente · <span className="font-semibold">{pendingVictimTotal}</span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">

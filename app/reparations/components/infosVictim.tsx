@@ -4,6 +4,7 @@ import Swal from 'sweetalert2';
 import { isOnline } from '@/app/utils/victimsCache';
 import { savePendingVictimPhoto, getLatestVictimPhoto } from '@/app/utils/victimPhotosCache';
 import { authenticatedFetch } from '@/app/utils/authFetch';
+import { campDetailsFromVariables } from '@/app/utils/campDetails';
 import { getVictimBirthInfo } from '../utils/victimBirthInfo';
 
 interface InfosVictimProps {
@@ -129,8 +130,13 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
     const locality = getSpecificValue(victim.variablesSpecifiques, ['LOCALITE', 'LOCALITÉ']);
     const householdNumber = getSpecificValue(victim.variablesSpecifiques, ['NUMÉRO DU MÉNAGE', 'NUMERO DU MENAGE']);
     const householdBlock = getSpecificValue(victim.variablesSpecifiques, ['NUMÉRO BLOC DU MÉNAGE', 'NUMERO BLOC DU MENAGE']);
-    const shelterName = getSpecificValue(victim.variablesSpecifiques, ['nomAbris', 'NOM ABRIS', 'NOM ABRI']);
-    const shelterNumber = getSpecificValue(victim.variablesSpecifiques, ['numeroAbris', 'NUMERO ABRIS', 'NUMÉRO ABRIS', 'NUMERO ABRI', 'NUMÉRO ABRI']);
+    const { nomAbris: shelterName, numeroAbris: shelterNumber, nomConjoint, nombreEnfants, nomsEnfants } =
+        campDetailsFromVariables(victim.variablesSpecifiques);
+    const familyFields = [
+        ['Nom du conjoint ou de la conjointe', nomConjoint],
+        ['Nombre d’enfants', nombreEnfants],
+        ['Noms des enfants', nomsEnfants],
+    ].filter(([, value]) => value !== '');
     const declaredAge = getSpecificValue(victim.variablesSpecifiques, ['AGE']);
     const householdHead = getSpecificValue(victim.variablesSpecifiques, ['NOM DU CHEF DE MENAGE', 'NOM DU CHEF DE MÉNAGE']);
     const tanganyikaGroup = getSpecificValue(victim.variablesSpecifiques, ['GROUPES_TANGANYIKA']);
@@ -141,6 +147,7 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
         householdBlock ||
         shelterName ||
         shelterNumber ||
+        familyFields.length ||
         declaredAge ||
         householdHead ||
         tanganyikaGroup
@@ -946,6 +953,12 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
                                                 <span className="text-sm text-gray-800">{shelterNumber}</span>
                                             </div>
                                         )}
+                                        {familyFields.map(([label, value]) => (
+                                            <div key={label} className="flex">
+                                                <span className="text-sm font-semibold text-gray-600 uppercase w-32 flex-shrink-0">{label} :</span>
+                                                <span className="whitespace-pre-line break-words text-sm text-gray-800">{value}</span>
+                                            </div>
+                                        ))}
                                         {declaredAge && (
                                             <div className="flex">
                                                 <span className="text-sm font-semibold text-gray-600 uppercase w-32 flex-shrink-0">Âge déclaré :</span>

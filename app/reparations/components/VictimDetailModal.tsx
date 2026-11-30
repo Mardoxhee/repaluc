@@ -37,7 +37,8 @@ import { progressionProgramme, victimDocumentTarget, type VictimDocumentTarget }
 import { deletePendingVictimDocById, getPendingDocsForVictim, getPendingVictimDocById, savePendingVictimDoc } from '@/app/utils/victimDocsCache';
 import { authenticatedFetch } from '@/app/utils/authFetch';
 import { getVictimFileUrl, listVictimDocuments } from '@/app/utils/victimDocumentApi';
-import { savePendingVictimUpdate } from '@/app/utils/victimUpdatesCache';
+import { getPendingCampDetails, savePendingVictimUpdate } from '@/app/utils/victimUpdatesCache';
+import { campDetailsFromVariables, fetchVictimCampVariables } from '@/app/utils/campDetails';
 
 const downloadBlob = async (blob: Blob, filename: string) => {
   const url = URL.createObjectURL(blob);
@@ -169,13 +170,18 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
     void lookupProgramme();
     return () => { active = false; };
   }, [tab, currentVictim.id, knownTarget, lookupResult?.target, lookupAttempt]);
-  const [campDetailsForm, setCampDetailsForm] = useState({
-    nomAbris: victim?.variablesSpecifiques?.nomAbris || '',
-    numeroAbris: victim?.variablesSpecifiques?.numeroAbris || '',
-    nomConjoint: victim?.variablesSpecifiques?.nomConjoint || '',
-    nombreEnfants: victim?.variablesSpecifiques?.nombreEnfants || '',
-    nomsEnfants: victim?.variablesSpecifiques?.nomsEnfants || '',
-  });
+  const [readCampVariables, setReadCampVariables] = useState<Record<string, unknown>>({});
+  const [localCampDetails, setLocalCampDetails] = useState<Record<string, string>>({});
+  const [campEdits, setCampEdits] = useState<Record<string, string>>({});
+  const savedCamp = React.useMemo(() => campDetailsFromVariables({
+    ...currentVictim.variablesSpecifiques, ...readCampVariables, ...localCampDetails,
+  }), [currentVictim.variablesSpecifiques, readCampVariables, localCampDetails]);
+  const campDetailsForm = { ...savedCamp, ...campEdits };
+  const changeCampField = (name: keyof typeof savedCamp, value: string) =>
+    setCampEdits(previous => ({ ...previous, [name]: value }));
+  const victimForInfo = React.useMemo(() => isMpuVictim
+    ? { ...currentVictim, variablesSpecifiques: { ...currentVictim.variablesSpecifiques, ...savedCamp } }
+    : currentVictim, [isMpuVictim, currentVictim, savedCamp]);
   const [showChildrenNames, setShowChildrenNames] = useState(false);
   const [savingCampDetails, setSavingCampDetails] = useState(false);
   const [selectedForm, setSelectedForm] = useState<string | null>(null);
@@ -210,44 +216,56 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
   const [docPreviewTitle, setDocPreviewTitle] = useState<string>('Document');
   const [docPreviewIsObjectUrl, setDocPreviewIsObjectUrl] = useState(false);
 
+  useEffect(() => { setCurrentVictim(victim); }, [victim]);
+
   useEffect(() => {
-    setCurrentVictim(victim);
-    setCampDetailsForm({
-      nomAbris: victim?.variablesSpecifiques?.nomAbris || '',
-      numeroAbris: victim?.variablesSpecifiques?.numeroAbris || '',
-      nomConjoint: victim?.variablesSpecifiques?.nomConjoint || '',
-      nombreEnfants: victim?.variablesSpecifiques?.nombreEnfants || '',
-      nomsEnfants: victim?.variablesSpecifiques?.nomsEnfants || '',
-    });
-  }, [victim]);
+    if (!isMpuVictim) return;
+    let active = true;
+    getPendingCampDetails(victim.id).then(pending => {
+      // A save that completed while IndexedDB was being read takes precedence.
+      if (active) setLocalCampDetails(previous => ({ ...pending, ...previous }));
+    }).catch(() => { /* The victim row and the server response remain available. */ });
+    return () => { active = false; };
+  }, [victim.id, isMpuVictim]);
+
+  useEffect(() => {
+    if (tab !== 'camp-details' || !isMpuVictim) return;
+    let active = true;
+    async function readCamp() {
+      if (isOnline()) {
+        try {
+          const variables = await fetchVictimCampVariables(victim.id);
+          if (active) setReadCampVariables(previous => ({ ...previous, ...variables }));
+          return;
+        } catch {
+          if (!active) return;
+        }
+      }
+      const cached = await getVictimsFromCache('all-victims-cache');
+      const row = cached?.data.find(v => Number(v.id) === Number(victim.id));
+      if (active && row?.variablesSpecifiques) {
+        setReadCampVariables(previous => ({ ...row.variablesSpecifiques, ...previous }));
+      }
+    }
+    void readCamp().catch(() => { /* Keep the values already displayed. */ });
+    return () => { active = false; };
+  }, [tab, victim.id, isMpuVictim]);
 
   const handleCampDetailsSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
-    if (!currentVictim?.id) {
-      await Swal.fire({
-        icon: 'error',
-        title: 'ID manquant',
-        text: 'Impossible de modifier les détails du camp sans ID de victime.',
-        confirmButtonColor: '#901c67',
-      });
+    if (savingCampDetails) return;
+    const victimId = Number(victim.id);
+    if (!Number.isSafeInteger(victimId) || victimId <= 0) {
+      await Swal.fire({ icon: 'error', title: 'ID manquant', text: 'Impossible d’enregistrer les détails du camp sans identifiant de victime.' });
       return;
     }
+    const changedVariables: Record<string, string> = {};
+    for (const [key, value] of Object.entries(campEdits)) {
+      const trimmed = value.trim();
+      if (trimmed !== savedCamp[key as keyof typeof savedCamp]) changedVariables[key] = trimmed;
+    }
 
-    const nextVariables = {
-      nomAbris: campDetailsForm.nomAbris.trim(),
-      numeroAbris: campDetailsForm.numeroAbris.trim(),
-      nomConjoint: campDetailsForm.nomConjoint.trim(),
-      nombreEnfants: campDetailsForm.nombreEnfants.trim(),
-      nomsEnfants: campDetailsForm.nomsEnfants.trim(),
-    };
-
-    const currentVariables = currentVictim.variablesSpecifiques || {};
-    const changedVariables = Object.fromEntries(
-      Object.entries(nextVariables).filter(([key, value]) => (currentVariables[key] || '') !== value)
-    );
-
-    if (Object.keys(changedVariables).length === 0) {
+    if (!Object.keys(changedVariables).length) {
       await Swal.fire({
         icon: 'info',
         title: 'Aucune modification',
@@ -257,87 +275,32 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
       return;
     }
 
-    const payload = {
-      variablesSpecifiques: changedVariables,
-    };
-
     setSavingCampDetails(true);
     try {
-      const savedLocally = !isOnline();
-      if (savedLocally) {
-        await savePendingVictimUpdate(currentVictim.id, payload);
-      } else {
-        const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://10.140.0.106:8006';
-        const response = await authenticatedFetch(`${baseUrl}/victime/${currentVictim.id}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (!response.ok) {
-          const error = new Error('Erreur lors de la mise à jour des détails du camp') as Error & { skipOfflineSave?: boolean };
-          error.skipOfflineSave = response.status !== 401 && response.status !== 403 && response.status < 500;
-          throw error;
-        }
-      }
-
+      await savePendingVictimUpdate(victimId, { variablesSpecifiques: changedVariables });
+      setLocalCampDetails(previous => ({ ...previous, ...changedVariables }));
+      setCampEdits(previous => Object.fromEntries(
+        Object.entries(previous).filter(([key, value]) => campEdits[key] !== value)
+      ));
       const updatedVictim = {
         ...currentVictim,
-        variablesSpecifiques: {
-          ...currentVictim.variablesSpecifiques,
-          ...changedVariables,
-        },
+        variablesSpecifiques: { ...currentVictim.variablesSpecifiques, ...localCampDetails, ...changedVariables },
       };
       setCurrentVictim(updatedVictim);
       onVictimUpdate?.(updatedVictim);
-
       await Swal.fire({
         icon: 'success',
-        title: 'Détails du camp enregistrés',
-        text: savedLocally
-          ? 'Les informations sont enregistrées sur cet appareil. Synchronisez-les depuis les Réglages.'
-          : 'Les informations ont été mises à jour.',
-        timer: 1800,
-        showConfirmButton: false,
+        title: 'Détails du camp enregistrés sur cet appareil',
+        text: 'Dans Réglages, cliquez sur Synchroniser dans « Informations et détails du camp » pour les envoyer.',
+        confirmButtonColor: '#901c67',
       });
-    } catch (error: any) {
-      if (error?.skipOfflineSave) {
-        await Swal.fire({
-          icon: 'error',
-          title: 'Enregistrement impossible',
-          text: error?.message || 'Impossible d’enregistrer les détails du camp.',
-          confirmButtonColor: '#901c67',
-        });
-        return;
-      }
-
-      try {
-        await savePendingVictimUpdate(currentVictim.id, payload);
-        const updatedVictim = {
-          ...currentVictim,
-          variablesSpecifiques: {
-            ...currentVictim.variablesSpecifiques,
-            ...changedVariables,
-          },
-        };
-        setCurrentVictim(updatedVictim);
-        onVictimUpdate?.(updatedVictim);
-        await Swal.fire({
-          icon: 'warning',
-          title: 'Sauvegarde hors ligne',
-          text: 'Les détails du camp sont enregistrés sur cet appareil. Synchronisez-les depuis les Réglages.',
-          confirmButtonColor: '#901c67',
-        });
-      } catch {
-        await Swal.fire({
-          icon: 'error',
-          title: 'Enregistrement impossible',
-          text: error?.message || 'Impossible d’enregistrer les détails du camp.',
-          confirmButtonColor: '#901c67',
-        });
-      }
+    } catch (error) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'Enregistrement impossible',
+        text: error instanceof Error ? error.message : 'Impossible d’enregistrer les détails du camp sur cet appareil.',
+        confirmButtonColor: '#901c67',
+      });
     } finally {
       setSavingCampDetails(false);
     }
@@ -687,78 +650,22 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
     return () => { active = false; };
   }, [currentVictim.id, documentTarget]);
 
-  // Charger la liste des documents réels
-  React.useEffect(() => {
-    if (!currentVictim?.id) return;
-
-    const fetchDocs = async () => {
-      setLoadingFiles(true);
-      try {
-        const documents = await listVictimDocuments(currentVictim.id);
-        const mappedFiles = documents.map((doc) => ({ ...doc }));
-
-        setFiles(mappedFiles);
-
-        const hasPieceIdentite = Array.isArray(documents)
-          ? documents.some((d: any) => {
-            const label = typeof d?.label === 'string' ? d.label.trim().toLowerCase() : '';
-            return label === "pièce d'identité" || label === "piece d'identite";
-          })
-          : false;
-
-        const nextVictim: any = {
-          ...currentVictim,
-          progression: {
-            ...(currentVictim as any)?.progression,
-            hasPieceIdentite,
-          },
-        };
-
-        setCurrentVictim(nextVictim);
-        onVictimUpdate?.(nextVictim);
-      } catch (e) {
-        console.log('Erreur lors du chargement des documents:', e);
-        setFiles([]);
-      } finally {
-        setLoadingFiles(false);
-      }
-    };
-
-    fetchDocs();
-  }, [currentVictim?.id]);
-
+  // The document list is independent of changes made to the victim while it loads.
   const reloadServerDocs = async (victimId: number) => {
     setLoadingFiles(true);
     try {
-      const documents = await listVictimDocuments(victimId);
-      const mappedFiles = documents.map((doc) => ({ ...doc }));
-      setFiles(mappedFiles);
-
-      const hasPieceIdentite = Array.isArray(documents)
-        ? documents.some((d: any) => {
-          const label = typeof d?.label === 'string' ? d.label.trim().toLowerCase() : '';
-          return label === "pièce d'identité" || label === "piece d'identite";
-        })
-        : false;
-
-      if (currentVictim) {
-        const nextVictim: any = {
-          ...currentVictim,
-          progression: {
-            ...(currentVictim as any)?.progression,
-            hasPieceIdentite,
-          },
-        };
-        setCurrentVictim(nextVictim);
-        onVictimUpdate?.(nextVictim);
-      }
-    } catch (e) {
-      console.log('Erreur lors du rechargement des documents:', e);
+      setFiles(await listVictimDocuments(victimId));
+    } catch (error) {
+      console.log('Erreur lors du chargement des documents:', error);
       setFiles([]);
     } finally {
       setLoadingFiles(false);
     }
   };
+
+  useEffect(() => {
+    if (victim.id) void reloadServerDocs(victim.id);
+  }, [victim.id]);
 
   // Charger les documents en attente (offline) depuis IndexedDB
   React.useEffect(() => {
@@ -977,7 +884,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
           {tab === 'info' && (
             <div>
               <InfosVictim
-                victim={currentVictim}
+                victim={victimForInfo}
                 onDeletePhoto={async () => {
                   if (!currentVictim) return false;
                   const deleted = await onDeletePhoto?.(currentVictim);
@@ -1721,19 +1628,19 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
                       id="nomAbris"
                       type="text"
                       value={campDetailsForm.nomAbris}
-                      onChange={(event) => setCampDetailsForm((prev) => ({ ...prev, nomAbris: event.target.value }))}
+                      onChange={(event) => changeCampField('nomAbris', event.target.value)}
                       className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
                     />
                   </div>
 
                   <div>
                     <label htmlFor="nomConjoint" className="block text-sm font-medium text-gray-700 mb-1">Nom du conjoint ou de la conjointe</label>
-                    <input id="nomConjoint" type="text" value={campDetailsForm.nomConjoint} onChange={(event) => setCampDetailsForm((prev) => ({ ...prev, nomConjoint: event.target.value }))} className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20" />
+                    <input id="nomConjoint" type="text" value={campDetailsForm.nomConjoint} onChange={(event) => changeCampField('nomConjoint', event.target.value)} className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20" />
                   </div>
 
                   <div>
                     <label htmlFor="nombreEnfants" className="block text-sm font-medium text-gray-700 mb-1">Nombre d’enfants</label>
-                    <input id="nombreEnfants" type="number" min="0" step="1" value={campDetailsForm.nombreEnfants} onChange={(event) => setCampDetailsForm((prev) => ({ ...prev, nombreEnfants: event.target.value }))} className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20" />
+                    <input id="nombreEnfants" type="number" min="0" step="1" value={campDetailsForm.nombreEnfants} onChange={(event) => changeCampField('nombreEnfants', event.target.value)} className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20" />
                   </div>
 
                   <div>
@@ -1742,7 +1649,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
                     </button>
                     {showChildrenNames && <div className="mt-2">
                       <label htmlFor="nomsEnfants" className="block text-sm font-medium text-gray-700 mb-1">Noms des enfants (un nom par ligne)</label>
-                      <textarea id="nomsEnfants" rows={4} value={campDetailsForm.nomsEnfants} onChange={(event) => setCampDetailsForm((prev) => ({ ...prev, nomsEnfants: event.target.value }))} className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20" />
+                      <textarea id="nomsEnfants" rows={4} value={campDetailsForm.nomsEnfants} onChange={(event) => changeCampField('nomsEnfants', event.target.value)} className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20" />
                     </div>}
                   </div>
 
@@ -1754,7 +1661,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
                       id="numeroAbris"
                       type="text"
                       value={campDetailsForm.numeroAbris}
-                      onChange={(event) => setCampDetailsForm((prev) => ({ ...prev, numeroAbris: event.target.value }))}
+                      onChange={(event) => changeCampField('numeroAbris', event.target.value)}
                       className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
                     />
                   </div>

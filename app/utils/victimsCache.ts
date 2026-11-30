@@ -69,7 +69,32 @@ export const saveVictimsToCache = async (key: string, data: any[], meta: any): P
   }
 };
 
-// Récupérer depuis le cache
+// Update the cached row in a single transaction, preserving edits to other victims and the list's age.
+export const patchCachedVictim = async (victimId: number, patch: Record<string, any>): Promise<void> => {
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const read = store.get('all-victims-cache');
+      read.onsuccess = () => {
+        const entry: CacheEntry | undefined = read.result;
+        if (!entry || !Array.isArray(entry.data)) return;
+        const victim = entry.data.find((row: any) => String(row?.id) === String(victimId));
+        if (!victim) return;
+        const variables = { ...victim.variablesSpecifiques, ...patch.variablesSpecifiques };
+        Object.assign(victim, patch);
+        if (patch.variablesSpecifiques) victim.variablesSpecifiques = variables;
+        store.put(entry);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error || new Error('Mise à jour du cache interrompue.'));
+    });
+  } finally {
+    db.close();
+  }
+};
+
 export const getVictimsFromCache = async (key: string): Promise<{ data: any[], meta: any } | null> => {
   try {
     const db = await openDB();
