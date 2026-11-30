@@ -296,7 +296,8 @@ const ListVictims: React.FC<ReglagesProps> = ({ mockCategories, agentReparation,
             const mentionValue = typeof victim?.mention === 'string' ? victim.mention.trim().toLowerCase() : '';
             const selectedMentionValue = effectiveMention.toLowerCase();
 
-            const matchesMention = !selectedMentionValue || mentionValue === selectedMentionValue;
+            const matchesMention = !selectedMentionValue || mentionValue === selectedMentionValue ||
+                progressionProgramme(victim)?.toLowerCase() === selectedMentionValue;
             const agentValue = victim?.agentReparation ?? victim?.variablesSpecifiques?.agentReparation ?? '';
             const matchesAgent = !agentReparation || String(agentValue).toLowerCase().includes(agentReparation.toLowerCase());
             const matchesPhoto = !photoNotNull || Boolean(victim?.photo);
@@ -320,6 +321,7 @@ const ListVictims: React.FC<ReglagesProps> = ({ mockCategories, agentReparation,
 
                 if (victimTypeFilter === 'mpu') {
                     return (
+                        progressionProgramme(victim) === 'MPU' ||
                         statusValue.includes('mpu') ||
                         statusValue.includes('mesure provisoire') ||
                         statusValue.includes('provisoire urgente') ||
@@ -1114,7 +1116,7 @@ const ListVictims: React.FC<ReglagesProps> = ({ mockCategories, agentReparation,
                             ...victimFromConsentement,
                             ...cachedVictim,
                             id: cachedVictim?.id ?? victimFromConsentement?.id ?? victimId,
-                            mention: cachedVictim?.mention ?? victimFromConsentement?.mention ?? 'MPU',
+                            mention: 'MPU',
                             consentementMpuId: item?.id,
                             acteConsentementSigne: true,
                             contratSigne: true,
@@ -2047,7 +2049,7 @@ const ListVictims: React.FC<ReglagesProps> = ({ mockCategories, agentReparation,
                 <VictimDetailModal
                     victim={selectedVictim}
                     initialTab={victimInitialTab}
-                    mention={progressionProgramme(selectedVictim, effectiveMention) || effectiveMention}
+                    mention={effectiveMention}
                     onClose={() => setShowVictimModal(false)}
                     onVictimUpdate={(updatedVictim) => {
                         setVictims((prevVictims) => prevVictims.map(v => v.id === updatedVictim.id ? updatedVictim : v));

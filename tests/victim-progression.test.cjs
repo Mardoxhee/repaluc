@@ -104,7 +104,7 @@ test('optional notes and training do not affect completion; incomplete payments 
   assert.equal(victimProgressionSummary(data).percent, 86);
 });
 
-const { progressionProgramme } = require('../app/reparations/utils/progressionProgramme.ts');
+const { progressionProgramme, victimDocumentTarget } = require('../app/reparations/utils/progressionProgramme.ts');
 test('missing mention uses admission as a read routing hint without overriding an explicit programme', () => {
   assert.equal(progressionProgramme({ status: 'Admis à la LUC' }), 'LUC');
   assert.equal(progressionProgramme({ mention: ' ', status: 'Admise à la LUC' }), 'LUC');
@@ -113,4 +113,16 @@ test('missing mention uses admission as a read routing hint without overriding a
   assert.equal(progressionProgramme({ mention: 'PECMU', status: 'Admis à la LUC' }), null);
   assert.equal(progressionProgramme({ status: 'A Evaluer' }), null);
   assert.equal(progressionProgramme({ status: 'A Evaluer' }, 'luc'), 'LUC');
+});
+
+test('an MPU record retains its consent route across scoped lists and older victim formats', () => {
+  assert.equal(victimDocumentTarget({ id: 42 }, 'mpu'), 'consentement-mpu');
+  assert.equal(victimDocumentTarget({ programme: 'Mesures provisoires urgentes (MPU)' }), 'consentement-mpu');
+  assert.equal(victimDocumentTarget({ mention: 'Non défini', variablesSpecifiques: { MENTION: 'MPU' } }), 'consentement-mpu');
+  assert.equal(victimDocumentTarget({ status: 'Admis au MPU' }), 'consentement-mpu');
+  assert.equal(victimDocumentTarget({ mention: 'MPU', categorie: 'Décision de justice' }), 'consentement-mpu');
+  assert.equal(victimDocumentTarget({ mention: 'LUC' }, 'MPU'), 'contrat');
+  assert.equal(victimDocumentTarget({ mention: 'PECMU' }, 'MPU'), 'contrat');
+  assert.equal(victimDocumentTarget({ categorie: 'Victimes détenant des décisions de justice définitives' }), 'contrat');
+  assert.equal(victimDocumentTarget({ status: 'À évaluer' }), undefined);
 });

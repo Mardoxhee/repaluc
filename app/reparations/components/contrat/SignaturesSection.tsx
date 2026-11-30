@@ -54,7 +54,7 @@ export const SignaturesSection: React.FC<SignaturesSectionProps> = ({
 }) => {
     const previewSignature = localDrawing || signatureUrl;
     const signataireMpu = isMpuConsentement ? signataireFonarevMpu(pendingOfflineContrat?.contractData ?? existingContrat) : undefined;
-    const pendingMpu = pendingOfflineContrat?.targetType === 'consentement-mpu';
+    const pendingMpu = isMpuConsentement && !!pendingOfflineContrat;
     const updateField = (field: keyof ContractForm, value: string) => {
         setContractForm((prev) => ({ ...prev, [field]: value }));
     };

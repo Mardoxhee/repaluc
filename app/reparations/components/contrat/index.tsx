@@ -14,7 +14,7 @@ import { ReparationMeasuresSection } from './ReparationMeasuresSection';
 import { MpuConsentementForm } from './MpuConsentementForm';
 import { getMpuSignatureFileKey, getMpuSignerField } from '../../../utils/mpuConsentSignature';
 
-const ContratVictim: React.FC<ContratVictimProps> = ({ victim }) => {
+const ContratVictim: React.FC<ContratVictimProps> = ({ victim, isMpuConsentement }) => {
     const {
         tranches,
         consentements,
@@ -52,8 +52,7 @@ const ContratVictim: React.FC<ContratVictimProps> = ({ victim }) => {
         selectFinalPrejudice,
         saveContract,
         exportToPDF,
-        isMpuConsentement,
-    } = useContrat(victim);
+    } = useContrat(victim, isMpuConsentement);
     const usesLegacyContractText = selectedTemplateId === 'luc-decision-justice';
     const documentLabel = isMpuConsentement ? 'Acte de consentement MPU' : 'Contrat de réparation';
     const documentActionLabel = isMpuConsentement ? "l’acte de consentement MPU" : 'le contrat';
@@ -65,7 +64,7 @@ const ContratVictim: React.FC<ContratVictimProps> = ({ victim }) => {
         : consentements.incapaciteConsentir);
     const pendingReferences = [pendingOfflineContrat?.signatureFileKey, pendingData?.[getMpuSignerField(signerIsRepresentative)], pendingData?.signature];
     const localDrawing = pendingOfflineContrat?.signatureDataUrl || pendingReferences.find(ref => typeof ref === 'string' && ref.startsWith('data:image/'));
-    const pendingSignatureMissing = pendingOfflineContrat?.targetType === 'consentement-mpu' && !localDrawing && !pendingReferences.some(getMpuSignatureFileKey);
+    const pendingSignatureMissing = isMpuConsentement && !!pendingOfflineContrat && !localDrawing && !pendingReferences.some(getMpuSignatureFileKey);
     const hasSignedAct = !!existingContrat && (!isMpuConsentement || !!existingContrat.signature);
     const pendingDate = pendingData?.dateConsentement || pendingOfflineContrat?.createdAt;
     const localDate = pendingDate ? new Date(pendingDate).toLocaleDateString('fr-FR') : '';

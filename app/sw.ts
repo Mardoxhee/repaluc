@@ -27,12 +27,14 @@ const onlyOkResponses = {
  * car il applique un TTL de 24 h aux pages HTML (cause du bug offline après
  * une journée).
  */
+const apiPath = new URL(process.env.NEXT_PUBLIC_API_BASE_URL || '/', 'http://localhost').pathname.replace(/\/$/, '');
 const runtimeCaching: RuntimeCaching[] = [
-  // La confirmation d’une signature détermine si le tracé peut quitter la file IndexedDB.
+  // Ces lectures vérifient le programme de la victime et la signature avant de valider un envoi.
   {
     matcher: ({ request, url }) =>
       request.method === "GET" && request.cache === "no-store" &&
-      /\/consentements-mpu\/(?:victime\/)?\d+\/?$/.test(url.pathname),
+      (/\/consentements-mpu\/(?:victime\/)?\d+\/?$/.test(url.pathname) ||
+        (url.pathname.startsWith(apiPath + '/') && /^\/victime\/\d+\/?$/.test(url.pathname.slice(apiPath.length)))),
     handler: new NetworkOnly(),
   },
   // Les navigations du routeur Next reçoivent les composants de la version

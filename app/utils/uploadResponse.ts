@@ -65,8 +65,7 @@ export const readUploadResponseLink = async (response: Response): Promise<string
 };
 
 // Une URL MinIO signée sert à afficher le fichier et expire. L’API conserve sa clé.
-export const readUploadedFileReference = async (response: Response, { allowSignedUrl = false } = {}): Promise<string> => {
-  const payload = await readUploadPayload(response);
+export const extractUploadedFileReference = (payload: any, { allowSignedUrl = false } = {}): string => {
   const records = [payload, payload?.data, payload?.file, payload?.data?.file];
   for (const file of records) {
     const key = pickString(file?.key, file?.filename, file?.fileName);
@@ -82,3 +81,6 @@ export const readUploadedFileReference = async (response: Response, { allowSigne
   if (fallback) return fallback;
   throw new Error('Le serveur n’a pas renvoyé de référence permanente pour le fichier envoyé.');
 };
+
+export const readUploadedFileReference = async (response: Response, options: { allowSignedUrl?: boolean } = {}): Promise<string> =>
+  extractUploadedFileReference(await readUploadPayload(response), options);

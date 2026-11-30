@@ -36,6 +36,8 @@ function simulate(t, record, handle) {
     if (!state.record || state.record.revision !== sent.revision) return false;
     if (checkpoint === undefined) state.record = null;
     else {
+      if (checkpoint.targetType) state.record.targetType = checkpoint.targetType;
+      if (checkpoint.needsMpuReview) state.record.needsMpuReview = true;
       if (checkpoint.consentId !== undefined) Object.assign(state.record, { targetId: checkpoint.consentId, action: 'update' });
       if (checkpoint.signatureFileKey !== undefined) state.record.signatureFileKey = checkpoint.signatureFileKey;
     }
@@ -47,7 +49,7 @@ function simulate(t, record, handle) {
     calls.push([method, path]);
     return handle(method, path, init);
   });
-  return { state, calls, progress, sync: () => syncPendingContracts({ onProgress: value => progress.push(value) }) };
+  return { state, calls, progress, sync: targetType => syncPendingContracts({ targetType, onProgress: value => progress.push(value) }) };
 }
 
 // The API may accept the act and still return both signer fields as null.
@@ -341,13 +343,50 @@ test('queued LUC updates still use PATCH /contrat/:id and keep the signature in 
   const entry = { id: 3, victimId: 25, targetId: 18, action: 'update', createdAt: 200,
     contractData: { victimeId: 25, nomAgentFonarev: 'Agent', signature: 'sig.png', planIndemnisation: [{ periode: '2026' }] } };
   const { sync, calls } = simulate(t, entry, (method, path, init) => {
+    if (method === 'GET' && path === '/victime/25') return Response.json({ id: 25, mention: 'LUC' });
     assert.deepEqual(JSON.parse(init.body), {
       victimeId: 25, signature: 'sig.png', planIndemnisation: [{ periode: '2026', nomAgentFonarev: 'Agent' }],
     });
     return new Response(null, { status: 204 });
   });
   assert.equal((await sync()).synced, 1);
-  assert.deepEqual(calls, [['PATCH', '/contrat/18']]);
+  assert.deepEqual(calls, [['GET', '/victime/25'], ['PATCH', '/contrat/18']]);
+});
+
+for (const targetType of [undefined, 'contrat']) {
+  test('an MPU consent with legacy target ' + String(targetType) + ' is sent only by consent sync', async t => {
+    const entry = { ...pendingConsent(), targetType };
+    const { sync, calls, state, server, fileKey } = simulateMpu(t, entry);
+    assert.equal((await sync('contrat')).synced, 0);
+    assert.deepEqual(calls, []);
+    assert.equal((await sync('consentement-mpu')).synced, 1);
+    assert.equal(server.act.signatureBeneficiaire, fileKey);
+    assert.equal(state.record, null);
+    assert.ok(calls.some(([method, path]) => method === 'POST' && path === '/consentements-mpu'));
+    assert.ok(calls.every(([, path]) => !path.startsWith('/contrat')));
+  });
+}
+
+test('a repair contract drawn on the wrong form stays local for review when its victim is MPU', async t => {
+  const entry = { ...pendingConsent(), targetType: undefined,
+    contractData: { victimeId: 25, typeContrat: 'Réparation Administrative', accepteReparation: true } };
+  const { sync, calls, state, progress } = simulate(t, entry, () => Response.json({ id: 25, mention: 'MPU' }));
+  assert.equal((await sync('contrat')).failed, 1);
+  assert.equal(state.record.needsMpuReview, true);
+  assert.equal((await sync('contrat')).failed, 0);
+  assert.equal((await sync('consentement-mpu')).failed, 1);
+  assert.match(progress.at(-1).message, /vérifiez le formulaire/i);
+  assert.deepEqual(calls, [['GET', '/victime/25']]);
+  assert.equal(state.record.signatureDataUrl, entry.signatureDataUrl);
+});
+
+test('a denied lookup for an untyped document leaves its drawing local before any upload or POST', async t => {
+  const entry = { ...pendingConsent(), targetType: undefined, contractData: { victimeId: 25, signature: 'SIG_ELEC' } };
+  const { sync, calls, state, progress } = simulate(t, entry, () => new Response(null, { status: 403 }));
+  assert.equal((await sync('contrat')).failed, 1);
+  assert.deepEqual(calls, [['GET', '/victime/25']]);
+  assert.match(progress.at(-1).message, /403/);
+  assert.deepEqual(state.record, entry);
 });
 
 test('a legacy update verifies the remote signature if the pending item has only a marker', async t => {
@@ -386,7 +425,7 @@ test('LUC signature uploads prefer a stable reference and still accept legacy UR
     ['legacy URL', { url: temporaryUrl }, temporaryUrl],
   ]) {
     await t.test(label, async subtest => {
-      const entry = { id: 8, victimId: 25, createdAt: 200, contractData: { victimeId: 25 },
+      const entry = { id: 8, victimId: 25, targetType: 'contrat', createdAt: 200, contractData: { victimeId: 25 },
         signatureDataUrl: 'data:image/png;base64,aW1hZ2U=' };
       const { sync, calls } = simulate(subtest, entry, (method, path, init) => {
         if (path.endsWith('/upload')) {

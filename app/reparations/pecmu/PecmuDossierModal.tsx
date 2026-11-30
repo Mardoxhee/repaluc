@@ -9,7 +9,7 @@ import Swal from 'sweetalert2';
 import { getConnectedAgentFullName, getConnectedAgentFunction } from '../../utils/currentUser';
 import type { PecmuFetcher } from '../services/pecmuApi';
 import {
-  canEditPecmuWorkflow, certifyPecmuAlert, uploadCertificationNote, activeWorkflowTab, consentTypes, loadPecmuWorkflow,
+  canEditPecmuWorkflow, certifyPecmuAlert, uploadCertificationNote, getCertificationFileUrl, activeWorkflowTab, consentTypes, loadPecmuWorkflow,
   medicalDocumentTypes, outcomeLabels, PecmuApiError, statusLabels, uploadCareInvoices, uploadPecmuFile, validatePecmuFile, workflowJson,
   type FileMetadata, type MedicalCare, type WorkflowSnapshot, type WorkflowTab,
 } from '../services/pecmuWorkflowApi';
@@ -141,8 +141,11 @@ export default function PecmuDossierModal({ ficheId, initialTab, initialCareMode
     decisionDate: decisionValues.decisionDate || new Date().toLocaleDateString('en-CA'),
   };
   const certification = state?.certification ?? state?.fiche.certification;
-  const savedCertificationFile = certification?.certificationFile?.trim() || (recordedCertification?.ficheId === ficheId ? recordedCertification.reference : undefined);
-  const hasRecordedCertification = Boolean(savedCertificationFile || certification?.certified === true || state?.fiche.documents?.some(file => fileType(file) === 'CERTIFICATION_NOTE'));
+  const certificationDocument = state?.fiche.documents?.find(file => fileType(file) === 'CERTIFICATION_NOTE');
+  const savedCertificationFile = state?.certification?.certificationFile?.trim() || state?.fiche.certification?.certificationFile?.trim()
+    || state?.fiche.certificationFile?.trim() || (recordedCertification?.ficheId === ficheId ? recordedCertification.reference : undefined)
+    || certificationDocument?.filename || directDocumentUrl(certificationDocument) || certificationDocument?.path;
+  const hasRecordedCertification = Boolean(savedCertificationFile || certification?.certified === true || certificationDocument);
   const certifyAlert = hasRecordedCertification || (certificationChoice ?? false);
   const latest = state?.medicalCare.at(-1);
   const readmissions = state?.medicalCare.filter(care => care.admissionType === 'READMISSION') || [];
@@ -195,19 +198,21 @@ export default function PecmuDossierModal({ ficheId, initialTab, initialCareMode
   const json = (path: string, values: unknown, method = 'POST') => mutate(() => workflowJson(fetcher, path, values, method));
   const confirm = async (title: string) => (await Swal.fire({ title, icon: 'warning', showCancelButton: true, confirmButtonText: 'Confirmer', cancelButtonText: 'Annuler', confirmButtonColor: '#007fba' })).isConfirmed;
   const remove = async (path: string) => { if (await confirm('Supprimer cet élément ?')) await mutate(() => fetcher(path, { method: 'DELETE' })); };
+  const previewButton = (document: DocumentPreview) => <button type="button" onClick={() => setPreview(document)} className="inline-flex shrink-0 items-center gap-2 rounded-md border border-primary/30 px-3 py-2 text-sm font-semibold text-primary hover:bg-primary/5"><Eye size={17} />Visualiser</button>;
   const docButton = (file: any, name: string, mimeType?: string) => {
     const url = directDocumentUrl(file);
-    return url ? <button type="button" onClick={() => setPreview({ url, name, mimeType })} className="inline-flex shrink-0 items-center gap-2 rounded-md border border-primary/30 px-3 py-2 text-sm font-semibold text-primary hover:bg-primary/5"><Eye size={17} />Visualiser</button> : <span className="text-xs text-slate-500">URL du document indisponible</span>;
+    return url ? previewButton({ url, name, mimeType }) : <span className="text-xs text-slate-500">URL du document indisponible</span>;
   };
   const ficheDocument = (type: 'CERTIFICATION_NOTE' | 'CLOSURE_FORM', label: string) => {
-    const metadata = state?.fiche.documents?.find(file => fileType(file) === type);
     if (type === 'CERTIFICATION_NOTE') {
-      const name = metadata ? documentName(metadata, label) : savedCertificationFile?.split('?')[0].split('/').pop() || label;
+      if (!savedCertificationFile) return <p className="text-sm text-slate-500">Aucune note de certification disponible.</p>;
+      const name = certificationDocument ? documentName(certificationDocument, label) : savedCertificationFile.split('?')[0].split('/').pop() || label;
       return <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 py-3">
         <div><p className="text-sm font-medium">{label}</p><p className="break-all text-xs text-slate-500">{name}</p></div>
-        {docButton({ ...metadata, url: directDocumentUrl(metadata) || savedCertificationFile }, name, metadata?.mimeType)}
+        {previewButton({ name, mimeType: certificationDocument?.mimeType, resolveUrl: () => getCertificationFileUrl(fetcher, savedCertificationFile) })}
       </div>;
     }
+    const metadata = state?.fiche.documents?.find(file => fileType(file) === type);
     return <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 py-3"><span className="text-sm font-medium">{metadata ? documentName(metadata, label) : label}</span>{docButton(metadata, metadata ? documentName(metadata, label) : `${label}.pdf`, metadata?.mimeType)}</div>;
   };
   const upload = (path: string, label: string) => <Upload key={`${path}-${version}`} label={label} busy={busy} onUpload={file => mutate(() => uploadPecmuFile(fetcher, path, file))} />;
@@ -254,7 +259,7 @@ export default function PecmuDossierModal({ ficheId, initialTab, initialCareMode
                   }} />
                   {certificationFile && <span className="mt-2 block text-xs text-slate-500">{certificationFile.name} sera envoyé sur MinIO à l’enregistrement.</span>}
                 </label>}
-                {hasRecordedCertification && <><p className="text-sm text-primary">Note de certification enregistrée.</p>{ficheDocument('CERTIFICATION_NOTE', 'Note de certification')}</>}
+                {hasRecordedCertification && <><p className="text-sm text-primary">{savedCertificationFile ? 'Note de certification enregistrée.' : 'Alerte certifiée.'}</p>{ficheDocument('CERTIFICATION_NOTE', 'Note de certification')}</>}
               </>}
               {canEdit && !hasRecordedCertification && <button type="button" disabled={busy} className={buttonClass} onClick={async () => {
                 if (!certifyAlert && !await confirm('Rejeter la certification de cette alerte ?')) return;

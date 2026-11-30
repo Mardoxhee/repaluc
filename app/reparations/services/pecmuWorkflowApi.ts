@@ -1,6 +1,6 @@
 'use client';
 
-import { extractUploadedFileLink } from '../../utils/uploadResponse';
+import { extractUploadedFileReference } from '../../utils/uploadResponse';
 import { authenticatedFetch } from '../../utils/authFetch';
 import type { FichePecmu, PecmuAccess, PecmuFetcher, SuiviAccompagnement } from './pecmuApi';
 
@@ -122,10 +122,41 @@ export async function uploadCareInvoices(fetcher: PecmuFetcher, careId: number, 
   }
 }
 
+function certificationReference(value: string): string {
+  const prefix = '/minio/files/';
+  let reference = value.trim();
+  if (/^https?:\/\//i.test(reference)) {
+    const url = new URL(reference);
+    if (url.pathname.startsWith(prefix)) {
+      reference = decodeURIComponent(url.pathname.slice(prefix.length));
+    } else if (url.searchParams.has('X-Amz-Signature')) {
+      // Les anciennes URL signées MinIO contiennent /bucket/clé.
+      reference = decodeURIComponent(url.pathname.split('/').slice(2).join('/'));
+    } else {
+      return reference;
+    }
+  } else if (/^\/?minio\/files\//.test(reference)) {
+    reference = decodeURIComponent(reference.replace(/^\/?minio\/files\//, ''));
+  }
+  if (!reference || /^[a-z][a-z\d+.-]*:/i.test(reference) || reference.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw new Error('La référence de la note de certification est invalide.');
+  }
+  return reference;
+}
+
 export async function uploadCertificationNote(fetcher: PecmuFetcher, file: File): Promise<string> {
   const response = await uploadPecmuFile(fetcher, '/minio/files/upload', file);
-  const url = extractUploadedFileLink(response);
-  if (!url || !/^https?:\/\//i.test(url)) throw new Error('MinIO n’a pas retourné l’URL de la note de certification.');
+  return certificationReference(extractUploadedFileReference(response, { allowSignedUrl: true }));
+}
+
+export async function getCertificationFileUrl(fetcher: PecmuFetcher, reference: string): Promise<string> {
+  const key = certificationReference(reference);
+  if (/^https?:\/\//i.test(key)) return key;
+  const path = key.split('/').map(encodeURIComponent).join('/');
+  const response = await fetcher(`/minio/files/${path}`, { cache: 'no-store' });
+  const url = [response?.data?.src, response?.url, response?.data?.url, response?.src]
+    .find(value => typeof value === 'string' && /^https?:\/\//i.test(value));
+  if (!url) throw new Error('Le lien de la note de certification est indisponible.');
   return url;
 }
 export async function certifyPecmuAlert(fetcher: PecmuFetcher, id: number, certified: boolean, certificationFile?: string) {

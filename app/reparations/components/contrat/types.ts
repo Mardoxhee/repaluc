@@ -240,6 +240,7 @@ export interface ContractForm {
 
 export interface ContratVictimProps {
     victim: Victim;
+    isMpuConsentement: boolean;
 }
 
 export interface SaveMessage {

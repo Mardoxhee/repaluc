@@ -1,7 +1,7 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
 import { isOnline } from '../../../utils/victimsCache';
-import { savePendingContract, getAllPendingContracts } from '../../../utils/contractsCache';
+import { savePendingContract, getAllPendingContracts, getPendingTargetType } from '../../../utils/contractsCache';
 import { getVictimFileUrl } from '../../../utils/victimDocumentApi';
 import { getMpuConsentDocumentReference, getMpuSignatureFileKey, getMpuSignerField, resolveMpuSignatureUrl } from '../../../utils/mpuConsentSignature';
 import { authenticatedFetch, getAuthToken } from '../../../utils/authFetch';
@@ -22,7 +22,6 @@ import {
     getDefaultTemplateTranches,
     getSelectedMesures,
     isDecisionJusticeVictim,
-    isMpuVictim,
     isContractTemplateId,
     MPU_MESURES,
     MPU_VULNERABILITES,
@@ -46,14 +45,13 @@ const getDateLieuNaissance = (victim: Victim): string => {
     return getVictimBirthInfo(victim).dateLieuNaissance;
 };
 
-const getInitialContractForm = (victim: Victim): ContractForm => {
+const getInitialContractForm = (victim: Victim, usesMpuConsentement: boolean): ContractForm => {
     const template = getContractTemplateForVictim(victim);
     const prejudice = getVictimPrejudiceForContract(victim);
     const bareme = getContractTemplateBareme(template.id, prejudice);
     const nomPostnom = [victim.nom, victim.postnom].filter(Boolean).join(' ').trim();
     const prenom = victim.prenom || '';
     const usesDecisionJusticeContract = template.id === 'luc-decision-justice';
-    const usesMpuConsentement = isMpuVictim(victim);
 
     return {
         nom: [nomPostnom, prenom].filter(Boolean).join(' ').trim(),
@@ -211,8 +209,7 @@ const getContratTemplateIdFromData = (data: any, fallbackVictim: Victim): Contra
     return getContractTemplateForPrejudice(data?.typePrejudiceReconnu || getVictimPrejudiceForContract(fallbackVictim)).id;
 };
 
-export function useContrat(victim: Victim) {
-    const isMpuConsentement = isMpuVictim(victim);
+export function useContrat(victim: Victim, isMpuConsentement: boolean) {
     const initialTemplate = getContractTemplateForVictim(victim);
     const [selectedTemplateId, setSelectedTemplateId] = useState<ContractTemplateId>(initialTemplate.id);
     const [tranches, setTranches] = useState<Tranche[]>(() => (
@@ -220,7 +217,7 @@ export function useContrat(victim: Victim) {
     ));
     const [consentements, setConsentements] = useState<Consentements>(() => createDefaultConsentements());
     const [representant, setRepresentant] = useState<Representant>(DEFAULT_REPRESENTANT);
-    const [contractForm, setContractForm] = useState<ContractForm>(() => getInitialContractForm(victim));
+    const [contractForm, setContractForm] = useState<ContractForm>(() => getInitialContractForm(victim, isMpuConsentement));
     const [prejudiceOptions, setPrejudiceOptions] = useState<string[]>(() => getContractPrejudiceOptions());
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -299,7 +296,7 @@ export function useContrat(victim: Victim) {
     }, [showSignatureModal]);
 
     function hydrateMpuForm(data: PendingContract['contractData']) {
-        const defaults = getInitialContractForm(victim);
+        const defaults = getInitialContractForm(victim, isMpuConsentement);
         const signatureFields = {
             dateSignature: String(data.dateConsentement || defaults.dateSignature).slice(0, 10),
             lieuSignature: data.lieuConsentement || defaults.lieuSignature,
@@ -514,8 +511,8 @@ export function useContrat(victim: Victim) {
                 if (!active) return;
                 const victimPending = pending
                     .filter(p => (
-                        p.victimId === victim.id &&
-                        (isMpuConsentement ? p.targetType === 'consentement-mpu' : p.targetType !== 'consentement-mpu')
+                        Number(p.victimId) === Number(victim.id) && !p.needsMpuReview &&
+                        getPendingTargetType(p) === (isMpuConsentement ? 'consentement-mpu' : 'contrat')
                     ))
                     .sort((a, b) => b.createdAt - a.createdAt)[0];
                 if (victimPending) {
@@ -839,6 +836,7 @@ export function useContrat(victim: Victim) {
                         victimId: victim.id,
                         contractData,
                         signatureDataUrl,
+                        targetType: 'contrat',
                         action: 'update',
                         targetId: existingContrat.id,
                     });
@@ -872,6 +870,7 @@ export function useContrat(victim: Victim) {
                 victimId: victim.id,
                 contractData,
                 signatureDataUrl,
+                targetType: 'contrat',
             });
             setPendingOfflineContrat(queued);
             pendingContractIdRef.current = queued.id ?? null;

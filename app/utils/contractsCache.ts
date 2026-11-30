@@ -14,12 +14,27 @@ export interface PendingContract {
     signatureFileKey?: string;
     expectedSignatureFileKey?: string;
     targetType?: 'contrat' | 'consentement-mpu';
+    needsMpuReview?: boolean;
     action?: 'create' | 'update';
     targetId?: number;
     revision?: number;
     consentMetadataSynced?: boolean;
     consentChanges?: Record<string, unknown>;
     createdAt: number;
+}
+
+// Les premières files pouvaient omettre le type. Ces champs appartiennent au
+// consentement MPU ; le contrat LUC utilise entre autres dateSignature et signature.
+export function getPendingTargetType(item: Omit<PendingContract, 'createdAt'>): NonNullable<PendingContract['targetType']> {
+    if (item.needsMpuReview || item.targetType === 'consentement-mpu' ||
+        item.consentMetadataSynced !== undefined || item.consentChanges) return 'consentement-mpu';
+    const data = item.contractData;
+    if (data && typeof data === 'object' && [
+        'decisionConsentement', 'dateConsentement', 'lieuConsentement', 'informeMpu',
+        'mesuresProposees', 'situationVulnerabiliteUrgente', 'etatVictimisation', 'engagementsAcceptes',
+        'signatureBeneficiaire', 'signatureRepresentant',
+    ].some(field => Object.prototype.hasOwnProperty.call(data, field))) return 'consentement-mpu';
+    return 'contrat';
 }
 
 const openContractsDB = (): Promise<IDBDatabase> => {
@@ -54,7 +69,7 @@ export const savePendingContract = async (
     let saved: PendingContract;
     try {
         saved = await new Promise<PendingContract>((resolve, reject) => {
-            const request = entry.targetType === 'consentement-mpu'
+            const request = getPendingTargetType(entry) === 'consentement-mpu'
                 ? store.getAll()
                 : null;
 
@@ -86,7 +101,8 @@ export const savePendingContract = async (
             if (request) {
                 request.onsuccess = () => {
                     const existing = (request.result as PendingContract[]).find((item) => (
-                        item.targetType === 'consentement-mpu' && item.victimId === entry.victimId
+                        !item.needsMpuReview && getPendingTargetType(item) === 'consentement-mpu' &&
+                        Number(item.victimId) === Number(entry.victimId)
                     ));
                     write(existing);
                 };
@@ -136,7 +152,7 @@ export const getAllPendingContracts = async (): Promise<PendingContract[]> => {
 
 // A new signature or edit saved while the request is in flight must stay queued.
 export const recordPendingContractSync = async (
-    sent: PendingContract, checkpoint?: { signatureFileKey?: string; consentId?: number }
+    sent: PendingContract, checkpoint?: { signatureFileKey?: string; consentId?: number; needsMpuReview?: true; targetType?: PendingContract['targetType'] }
 ): Promise<boolean> => {
     const localId = sent.id;
     if (localId == null) throw new Error('Identifiant local de l’acte manquant.');
@@ -154,6 +170,8 @@ export const recordPendingContractSync = async (
                 if (!checkpoint) store.delete(localId);
                 else store.put({
                     ...current,
+                    ...(checkpoint.needsMpuReview ? { needsMpuReview: true } : {}),
+                    ...(checkpoint.targetType ? { targetType: checkpoint.targetType } : {}),
                     ...(checkpoint.consentId !== undefined ? { targetId: checkpoint.consentId, action: 'update' } : {}),
                     ...(checkpoint.signatureFileKey !== undefined ? { signatureFileKey: checkpoint.signatureFileKey } : {}),
                 });

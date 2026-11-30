@@ -30,7 +30,10 @@ import Formulaireplandevie from './formulaireplandevie';
 import ContratVictim from './contrat';
 import SuiviPaiement from './SuiviPaiement';
 import Swal from 'sweetalert2';
-import { isOnline } from '@/app/utils/victimsCache';
+import { getVictimsFromCache, isOnline } from '@/app/utils/victimsCache';
+import { getAllPendingContracts, getPendingTargetType } from '@/app/utils/contractsCache';
+import { fetchVictimDocumentTarget } from '@/app/utils/victimDocumentTarget';
+import { progressionProgramme, victimDocumentTarget, type VictimDocumentTarget } from '../utils/progressionProgramme';
 import { deletePendingVictimDocById, getPendingDocsForVictim, getPendingVictimDocById, savePendingVictimDoc } from '@/app/utils/victimDocsCache';
 import { authenticatedFetch } from '@/app/utils/authFetch';
 import { getVictimFileUrl, listVictimDocuments } from '@/app/utils/victimDocumentApi';
@@ -106,6 +109,7 @@ interface Victim {
   prejudiceFinal?: string;
   indemnisation?: number;
   mention?: string;
+  programme?: string;
   variablesSpecifiques?: {
     [key: string]: string | null | undefined;
   };
@@ -130,11 +134,42 @@ interface VictimDetailModalProps {
 
 const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, initialTab = 'info', onClose, onVictimUpdate, onDeletePhoto, onViewEvaluation }) => {
   const fetchCtx = useContext(FetchContext);
-  const isMpuVictim = [mention, victim?.mention].some((value) => value?.trim().toLowerCase() === 'mpu');
-  const useMpuPlanVie = isMpuVictim;
   const [tab, setTab] = useState<'info' | 'dossier' | 'progression' | 'reglages' | 'formulaires' | 'plan-de-vie' | 'contrat' | 'paiement' | 'camp-details'>(initialTab);
   const [hasContrat, setHasContrat] = useState(false);
   const [currentVictim, setCurrentVictim] = useState<Victim>(victim);
+  const [lookup, setLookup] = useState<{ id: number; target?: VictimDocumentTarget; error?: string }>();
+  const [lookupAttempt, setLookupAttempt] = useState(0);
+  const knownTarget = victimDocumentTarget(currentVictim, mention);
+  const lookupResult = lookup?.id === currentVictim.id ? lookup : undefined;
+  const documentTarget = knownTarget ?? lookupResult?.target;
+  const isMpuVictim = documentTarget === 'consentement-mpu';
+  const useMpuPlanVie = isMpuVictim;
+  const programme = isMpuVictim ? 'MPU' : progressionProgramme(currentVictim, mention);
+
+  useEffect(() => {
+    if (tab !== 'contrat' || knownTarget || lookupResult?.target) return;
+    let active = true;
+    const id = currentVictim.id;
+    async function lookupProgramme() {
+      try {
+        const cached = await getVictimsFromCache('all-victims-cache').catch(() => null);
+        const row = cached?.data.find(v => Number(v.id) === Number(id));
+        let target = row ? victimDocumentTarget(row) : undefined;
+        if (!target) {
+          const pending = (await getAllPendingContracts().catch(() => [])).filter(item => Number(item.victimId) === Number(id));
+          // Older entries without a type cannot establish a LUC contract on their own.
+          if (pending.some(item => getPendingTargetType(item) === 'consentement-mpu')) target = 'consentement-mpu';
+          else if (pending.some(item => item.targetType === 'contrat')) target = 'contrat';
+        }
+        if (!target && isOnline()) target = await fetchVictimDocumentTarget(Number(id));
+        if (active) setLookup({ id, target, error: target ? undefined : 'Le programme de cette victime est introuvable. Vérifiez sa mention pour ouvrir le bon document.' });
+      } catch (error) {
+        if (active) setLookup({ id, error: error instanceof Error ? error.message : 'Impossible de vérifier le programme de cette victime.' });
+      }
+    }
+    void lookupProgramme();
+    return () => { active = false; };
+  }, [tab, currentVictim.id, knownTarget, lookupResult?.target, lookupAttempt]);
   const [campDetailsForm, setCampDetailsForm] = useState({
     nomAbris: victim?.variablesSpecifiques?.nomAbris || '',
     numeroAbris: victim?.variablesSpecifiques?.numeroAbris || '',
@@ -631,6 +666,11 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
 
   // Vérifier si la victime a un contrat signé
   React.useEffect(() => {
+    if (documentTarget !== 'contrat') {
+      setHasContrat(false);
+      return;
+    }
+    let active = true;
     const checkContrat = async () => {
       try {
         const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://10.140.0.106:8006';
@@ -638,17 +678,18 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
         if (response.ok) {
           const data = await response.json();
           // Vérifier si le contrat a un plan d'indemnisation
-          setHasContrat(data && data.planIndemnisation && data.planIndemnisation.length > 0);
+          if (active) setHasContrat(data && data.planIndemnisation && data.planIndemnisation.length > 0);
         } else {
-          setHasContrat(false);
+          if (active) setHasContrat(false);
         }
       } catch (error) {
-        setHasContrat(false);
+        if (active) setHasContrat(false);
       }
     };
 
     checkContrat();
-  }, [currentVictim.id]);
+    return () => { active = false; };
+  }, [currentVictim.id, documentTarget]);
 
   // Charger la liste des documents réels
   React.useEffect(() => {
@@ -1420,11 +1461,11 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
             </div>
           )}
 
-          {tab === 'progression' && (isMpuVictim || [mention, currentVictim.mention].some(v => v?.trim().toUpperCase() === 'LUC')) && (
+          {tab === 'progression' && programme && (
             <VictimProgression
-              key={`${currentVictim.id}-${isMpuVictim ? 'MPU' : 'LUC'}`}
+              key={`${currentVictim.id}-${programme}`}
               victimId={currentVictim.id}
-              programme={isMpuVictim ? 'MPU' : 'LUC'}
+              programme={programme}
               onNavigate={(destination) => {
                 if (destination === 'paiement') setHasContrat(true);
                 setTab(destination);
@@ -1437,7 +1478,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
               }}
             />
           )}
-          {tab === 'progression' && !isMpuVictim && ![mention, currentVictim.mention].some(v => v?.trim().toUpperCase() === 'LUC') && (
+          {tab === 'progression' && !programme && (
             <div className="!bg-white !text-gray-900">
               <div className="flex items-start justify-between gap-4 mb-5">
                 <div>
@@ -1648,7 +1689,14 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
 
           {tab === 'contrat' && (
             <div className="!bg-white !text-gray-900">
-              <ContratVictim victim={currentVictim} />
+              {documentTarget ? (
+                <ContratVictim key={`${currentVictim.id}-${documentTarget}`} victim={currentVictim} isMpuConsentement={isMpuVictim} />
+              ) : lookupResult?.error ? (
+                <div className="p-4 text-sm" role="alert">
+                  <p>{lookupResult.error}</p>
+                  <button type="button" className="mt-2 text-blue-700 underline" onClick={() => { setLookup(undefined); setLookupAttempt(n => n + 1); }}>Réessayer</button>
+                </div>
+              ) : <p className="p-4 text-sm text-gray-600" role="status">Vérification du programme de la victime…</p>}
             </div>
           )}
 

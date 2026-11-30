@@ -1,5 +1,6 @@
 'use client';
-import { getAllPendingContracts, recordPendingContractSync, type PendingContract } from './contractsCache';
+import { getAllPendingContracts, getPendingTargetType, recordPendingContractSync, type PendingContract } from './contractsCache';
+import { fetchVictimDocumentTarget } from './victimDocumentTarget';
 import { isOnline } from './victimsCache';
 import { authenticatedFetch, getAuthToken } from './authFetch';
 import { getConnectedAgentFullName } from './currentUser';
@@ -29,10 +30,6 @@ const uploadSignature = async (dataUrl: string, victimId: number): Promise<strin
 
     return readUploadedFileReference(resp, { allowSignedUrl: true });
 };
-
-const getPendingTargetType = (item: PendingContract): 'contrat' | 'consentement-mpu' => (
-    item.targetType === 'consentement-mpu' ? 'consentement-mpu' : 'contrat'
-);
 
 const buildContractPayload = (item: PendingContract, finalSignature: string) => {
     const {
@@ -135,6 +132,7 @@ function buildConsentPayload(item: PendingContract, consent: ServerConsent | und
 }
 
 const missingSignature = 'Tracé de signature absent. Ouvrez l’acte de consentement dans la fiche de la victime pour le signer.';
+export const mpuContractReviewMessage = 'Un contrat de réparation a été saisi pour cette victime MPU. Le document et son tracé restent sur cet appareil. Vérifiez le formulaire dans la fiche de la victime avant de signer son acte de consentement.';
 
 async function uploadMpuSignature(dataUrl: string, victimId: number, capturedAt: number): Promise<string> {
     const image = await (await fetch(dataUrl)).blob();
@@ -168,9 +166,13 @@ function localConsentSignature(item: PendingContract, role: unknown): string {
 }
 
 const syncConsent = async (item: PendingContract) => {
+    if (item.needsMpuReview) throw new Error(mpuContractReviewMessage);
     const data = item.contractData ?? {};
     const victimId = positiveId(item.victimId);
     if (!victimId) throw new Error('Identifiant de la victime manquant pour cet acte.');
+    if (data.victimeId != null && positiveId(data.victimeId) !== victimId) {
+        throw new Error('La victime du consentement diffère de celle de la file locale. L’acte reste sur cet appareil.');
+    }
     const consent = await findConsent(victimId);
     const targetId = positiveId(item.targetId);
     if ((targetId && targetId !== consent?.id) || (item.action === 'update' && !consent)) {
@@ -211,7 +213,7 @@ const syncConsent = async (item: PendingContract) => {
     const payload = buildConsentPayload(item, consent, field, key);
     if (Object.keys(payload).length) {
         // Keep the MinIO filename even when creation fails before the server assigns an act ID.
-        if (!await recordPendingContractSync(item, { signatureFileKey: key })) return false;
+        if (!await recordPendingContractSync(item, { signatureFileKey: key, targetType: 'consentement-mpu' })) return false;
         const resp = await authenticatedFetch(consent ? `${consentEndpoint()}/${consent.id}` : consentEndpoint(), {
             method: consent ? 'PATCH' : 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -233,6 +235,19 @@ const syncConsent = async (item: PendingContract) => {
 };
 
 const syncContract = async (item: PendingContract) => {
+    // Les contrats des anciennes versions n'indiquent pas le programme du formulaire.
+    // Vérifier la victime avant toute écriture, y compris avant l’upload du tracé.
+    if (item.targetType !== 'contrat') {
+        const id = positiveId(item.victimId);
+        if (!id) throw new Error('Identifiant de victime manquant pour ce contrat.');
+        const type = await fetchVictimDocumentTarget(id);
+        if (type === 'consentement-mpu') {
+            if (!await recordPendingContractSync(item, { needsMpuReview: true })) return false;
+            throw new Error(mpuContractReviewMessage);
+        }
+        if (type !== 'contrat') throw new Error('Le programme de la victime est indéterminé. Le document reste sur cet appareil.');
+        if (!await recordPendingContractSync(item, { targetType: 'contrat' })) return false;
+    }
     const signature = item.signatureDataUrl
         ? await uploadSignature(item.signatureDataUrl, item.victimId)
         : item.contractData?.signature || item.contractData?.signatureBeneficiaire || item.contractData?.signatureRepresentant || 'SIG_ELEC';

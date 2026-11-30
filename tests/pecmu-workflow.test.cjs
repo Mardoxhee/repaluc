@@ -122,9 +122,29 @@ test('certification uploads to MinIO and submits exactly the returned reference 
 });
 test('certification rejects missing MinIO references and does not send a successful certification without a file', async () => {
   await assert.rejects(api.uploadCertificationNote(async () => ({}), new File(['%PDF'], 'note.pdf')), /référence/);
+  await assert.rejects(api.uploadCertificationNote(async () => ({ originalName: 'local.pdf' }), new File(['%PDF'], 'local.pdf')), /référence/);
   let requests = 0;
   await assert.rejects(api.certifyPecmuAlert(async () => { requests++; }, 42, true), /note de certification/);
   assert.equal(requests, 0);
+});
+test('certification with a filename-only upload resolves the URL on consultation', async () => {
+  const requests = [];
+  const signedUrl = 'https://storage.example/bucket/server.pdf?X-Amz-Signature=fresh';
+  const fetcher = async (path, options = {}) => {
+    requests.push([options.method || 'GET', path]);
+    if (path === '/minio/files/upload') return { filename: 'server.pdf', originalName: 'local.pdf' };
+    if (path === '/fiche-pecmu/42/certification') {
+      assert.deepEqual(JSON.parse(options.body), { certified: true, certificationFile: 'server.pdf' });
+      return;
+    }
+    assert.equal(path, '/minio/files/server.pdf');
+    return { filename: 'server.pdf', url: signedUrl };
+  };
+  const reference = await api.uploadCertificationNote(fetcher, new File(['%PDF'], 'local.pdf'));
+  await api.certifyPecmuAlert(fetcher, 42, true, reference);
+  assert.deepEqual(requests, [['POST', '/minio/files/upload'], ['POST', '/fiche-pecmu/42/certification']]);
+  assert.equal(await api.getCertificationFileUrl(fetcher, reference), signedUrl);
+  assert.deepEqual(requests.slice(2), [['GET', '/minio/files/server.pdf']]);
 });
 test('certification preview resolves stored MinIO keys through data.src', async () => {
   const url = await api.getCertificationFileUrl(async path => {

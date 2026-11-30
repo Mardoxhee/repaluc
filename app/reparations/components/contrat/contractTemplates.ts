@@ -236,10 +236,6 @@ export const normalizeText = (value?: string): string => (
         .toLowerCase()
 );
 
-export const isMpuVictim = (victim?: Pick<Victim, 'mention'>): boolean => (
-    normalizeText(victim?.mention) === 'mpu'
-);
-
 export const getContractTemplateBareme = (
     templateId: ContractTemplateId,
     prejudiceFinal?: string

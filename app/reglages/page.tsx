@@ -22,8 +22,8 @@ import { getPendingVictimDocsSummary } from '@/app/utils/victimDocsCache';
 import { getPendingVictimPhotosSummary } from '@/app/utils/victimPhotosCache';
 import { syncPendingVictimDocs, syncPendingVictimDocsForVictim } from '@/app/utils/victimDocsSyncService';
 import { syncPendingVictimPhotos, syncPendingVictimPhotosForVictim } from '@/app/utils/victimPhotosSyncService';
-import { getAllPendingContracts, type PendingContract } from '@/app/utils/contractsCache';
-import { syncPendingContracts } from '@/app/utils/contractsSyncService';
+import { getAllPendingContracts, getPendingTargetType, type PendingContract } from '@/app/utils/contractsCache';
+import { mpuContractReviewMessage, syncPendingContracts } from '@/app/utils/contractsSyncService';
 import { authenticatedFetch, getAuthToken } from '@/app/utils/authFetch';
 import { getAllPendingVictimUpdates } from '@/app/utils/victimUpdatesCache';
 import { syncPendingVictimUpdates } from '@/app/utils/victimUpdatesSyncService';
@@ -329,8 +329,8 @@ const ReglagesPage = () => {
         updates: updates.length,
         photos: photos.pendingRecords,
         documents: docs.pendingRecords,
-        contracts: contracts.filter((item) => item.targetType !== 'consentement-mpu').length,
-        consents: contracts.filter((item) => item.targetType === 'consentement-mpu').length,
+        contracts: contracts.filter((item) => getPendingTargetType(item) === 'contrat').length,
+        consents: contracts.filter((item) => getPendingTargetType(item) === 'consentement-mpu').length,
       });
     } catch (error) {
       console.error('[Reglages] Erreur de lecture des files hors ligne:', error);
@@ -941,7 +941,8 @@ const ReglagesPage = () => {
   };
 
   const getContractTypeLabel = (contract: PendingContract) => {
-    if (contract.targetType === 'consentement-mpu') return 'Acte de consentement MPU';
+    if (contract.needsMpuReview) return 'Contrat à vérifier pour une victime MPU';
+    if (getPendingTargetType(contract) === 'consentement-mpu') return 'Acte de consentement MPU';
     const data = contract.contractData || {};
     return data.typeContrat || data.typePrejudiceReconnu || data.prejudiceFinal || 'Contrat';
   };
@@ -1573,6 +1574,7 @@ const ReglagesPage = () => {
                             </span>
                           </div>
 
+                          {contract.needsMpuReview && <p className="mb-3 text-sm text-amber-800">{mpuContractReviewMessage}</p>}
                           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-sm">
                             <div>
                               <p className="text-gray-500">Victime</p>
