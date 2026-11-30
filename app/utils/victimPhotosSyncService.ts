@@ -11,7 +11,6 @@ import { readSyncHttpError, readUploadedFileReference } from './uploadResponse';
 import type { SyncProgressCallback } from './syncProgress';
 
 let isSyncing = false;
-let syncInterval: NodeJS.Timeout | null = null;
 
 const uploadPhoto = async (item: PendingVictimPhoto): Promise<string> => {
   const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, '');
@@ -181,29 +180,3 @@ export const syncPendingVictimPhotosForVictim = (
 
 export const syncPendingVictimPhotos = (opts?: Pick<PhotoSyncOptions, 'automatic' | 'onProgress'>): Promise<PhotoSyncResult> =>
   syncPhotos(getAllPendingVictimPhotos, opts);
-
-export const startVictimPhotosSyncService = () => {
-  if (isOnline()) {
-    syncPendingVictimPhotos({ automatic: true });
-  }
-
-  const handleOnline = () => {
-    syncPendingVictimPhotos({ automatic: true });
-  };
-
-  window.addEventListener('online', handleOnline);
-
-  syncInterval = setInterval(() => {
-    if (isOnline()) {
-      syncPendingVictimPhotos({ automatic: true });
-    }
-  }, 30000);
-
-  return () => {
-    window.removeEventListener('online', handleOnline);
-    if (syncInterval) {
-      clearInterval(syncInterval);
-      syncInterval = null;
-    }
-  };
-};

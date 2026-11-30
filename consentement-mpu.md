@@ -72,22 +72,24 @@ Content-Type: application/json
 | `qualiteRepresentant` | `string` | Ex. `Tuteur légal`, `Parent` |
 | `organisationRepresentant` | `string` | Organisation du représentant, si applicable |
 | `pieceIdentiteRepresentant` | `string` | Référence de sa pièce d'identité |
-| `nomAgentFonarev` | `string` | Agent FONAREV signataire |
-| `fonctionAgentFonarev` | `string` | Fonction de l'agent FONAREV |
+| `nomAgentFonarev` | `string` | Nom de l’agent connecté qui enregistre l’acte |
+| `fonctionAgentFonarev` | `string` | Fonction de cet agent si elle est renseignée dans son profil |
 | `signatureBeneficiaire` | `string` | Clé du fichier de la signature ou de l’empreinte du bénéficiaire |
 | `signatureRepresentant` | `string` | Clé du fichier de la signature du représentant |
 
-Sur tout nouvel acte, la rubrique « Pour le FONAREV » indique **Patrick FATA MAKUNGA**, **Directeur Général**, quel que soit le compte connecté. Un acte historique qui désigne explicitement un signataire exerçant une autre fonction conserve cette identité.
+La rubrique « Pour le FONAREV » affiche **Patrick FATA MAKUNGA**, **Directeur Général**. Les champs d’agent envoyés à l’API proviennent du compte utilisé pour la saisie.
 
 ### Enregistrement local et synchronisation depuis les Réglages
 
-1. À la signature, le formulaire enregistre les champs de l’acte et le tracé dans IndexedDB, même si l’appareil est connecté. Le tracé est consultable à la réouverture. L’acte figure dans les Réglages parmi les données à synchroniser.
+1. À la signature, le formulaire enregistre les champs de l’acte, l’identité de l’agent connecté et le tracé dans IndexedDB, même si l’appareil est connecté. Le tracé est consultable à la réouverture. L’acte figure dans les Réglages parmi les données à synchroniser.
 2. Quand l’utilisateur lance la synchronisation, le frontend consulte `GET /consentements-mpu/victime/:victimeId` avec la session en cours. Cette lecture permet de retrouver un acte existant, y compris après une interruption.
 3. Si la capture doit être envoyée, le frontend appelle `POST /minio/files/upload` avec un corps `multipart/form-data` contenant le seul champ binaire `file`. Il conserve dans IndexedDB le `filename` renvoyé par MinIO. Une reprise réutilise cette clé. Le champ `originalName` désigne le nom fourni par l’appareil.
 4. En l’absence d’acte, `POST /consentements-mpu` transmet dans la même requête les champs du formulaire et la clé de signature. Si l’acte existe, `PATCH /consentements-mpu/:id` transmet uniquement les champs à modifier. Dans les deux cas, `incapableConsentir: false` désigne `signatureBeneficiaire` et `incapableConsentir: true` désigne `signatureRepresentant`.
 5. Le frontend relit l’acte avec `GET /consentements-mpu/victime/:victimeId`. La file locale est purgée pour cet acte après confirmation de la clé attendue dans le champ du bon signataire. En cas de refus ou de confirmation manquante, le tracé et la clé déjà obtenue restent disponibles pour un nouvel essai depuis les Réglages.
 
 Une réponse `400` avec `property signatureBeneficiaire should not exist` indique que la validation de la route appelée refuse le champ documenté. Vérifier les champs acceptés par le backend pour la méthode concernée (`POST` ou `PATCH`).
+
+Pour un ancien acte en attente dont l’identité de saisie est inconnue, le frontend utilise le compte qui lance la synchronisation et conserve cette attribution pour les reprises.
 
 ### Valeurs recommandées pour les listes
 
@@ -149,8 +151,8 @@ Pour une autre mesure ou vulnérabilité, remplir respectivement `autresMesures`
   "decisionConsentement": "accepte",
   "dateConsentement": "2026-08-13",
   "lieuConsentement": "Kalemie",
-  "nomAgentFonarev": "Patrick FATA MAKUNGA",
-  "fonctionAgentFonarev": "Directeur Général",
+  "nomAgentFonarev": "Marie Exemple",
+  "fonctionAgentFonarev": "Agente de terrain",
   "signatureBeneficiaire": "signatures/consentement-42.png"
 }
 ```
@@ -167,8 +169,8 @@ Pour une autre mesure ou vulnérabilité, remplir respectivement `autresMesures`
   "decisionConsentement": "accepte",
   "dateConsentement": "2026-08-13",
   "lieuConsentement": "Kalemie",
-  "nomAgentFonarev": "Patrick FATA MAKUNGA",
-  "fonctionAgentFonarev": "Directeur Général",
+  "nomAgentFonarev": "Marie Exemple",
+  "fonctionAgentFonarev": "Agente de terrain",
   "signatureRepresentant": "signatures/representant-43.png"
 }
 ```

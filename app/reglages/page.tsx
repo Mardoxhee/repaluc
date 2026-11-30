@@ -342,7 +342,7 @@ const ReglagesPage = () => {
       await Swal.fire({
         icon: 'warning',
         title: !online ? 'Hors ligne' : 'Session requise',
-        text: !online ? 'La synchronisation reprendra avec Internet.' : 'Connectez-vous pour envoyer les données en attente.',
+        text: !online ? 'Relancez la synchronisation quand vous aurez accès à Internet.' : 'Connectez-vous pour envoyer les données en attente.',
         confirmButtonColor: '#901c67',
       });
       return;
@@ -423,7 +423,9 @@ const ReglagesPage = () => {
       });
 
       await Promise.all([loadQueueCounts(), loadPendingForms(), loadPendingContracts()]);
-      await loadPendingVictimMedia(pendingVictimPage);
+      if (showVictimPending && (type === 'photos' || type === 'documents')) {
+        await loadPendingVictimMedia(pendingVictimPage);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setQueueSyncProgress((previous) => ({
@@ -448,7 +450,6 @@ const ReglagesPage = () => {
     loadPendingForms();
     loadPendingContracts();
     loadQueueCounts();
-    loadPendingVictimMedia(1);
     checkOnlineStatus();
 
     const handleOnline = () => {
@@ -1087,7 +1088,7 @@ const ReglagesPage = () => {
               <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
                 <div>
                   <h2 className="text-lg font-semibold text-gray-900">Files hors ligne</h2>
-                  <p className="text-sm text-gray-600">Les envois reprennent dès que le réseau et la session sont valides.</p>
+                  <p className="text-sm text-gray-600">Une fois en ligne, choisissez les données à synchroniser.</p>
                 </div>
                 <span className={`rounded-full px-3 py-1 text-xs font-medium ${online && tokenPresent ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>
                   {!mounted ? 'Vérification de la session…' : online ? (tokenPresent ? 'En ligne · session présente' : 'En ligne · connexion requise') : 'Hors ligne'}
@@ -1488,7 +1489,7 @@ const ReglagesPage = () => {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-semibold text-gray-900">Contrats et actes MPU en attente</h2>
-                  <p className="text-sm text-gray-600">Contrats et actes MPU stockés localement dans IndexedDB, resoumis avec la même logique que la synchronisation automatique.</p>
+                  <p className="text-sm text-gray-600">Les contrats et les actes MPU sont conservés sur cet appareil jusqu’à leur synchronisation depuis les Réglages.</p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">

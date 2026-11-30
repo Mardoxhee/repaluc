@@ -5,7 +5,6 @@ import { deleteDraft, deletePendingForm, getPendingForms, isOnline } from './pla
 import type { SyncProgressCallback } from './syncProgress';
 
 let isSyncing = false;
-let syncInterval: ReturnType<typeof setInterval> | null = null;
 
 export const syncPendingPlanVieForms = async (opts?: { onProgress?: SyncProgressCallback }): Promise<{ synced: number; failed: number }> => {
   if (isSyncing || !isOnline() || !getAuthToken()) return { synced: 0, failed: 0 };
@@ -72,16 +71,4 @@ export const syncPendingPlanVieForms = async (opts?: { onProgress?: SyncProgress
     isSyncing = false;
   }
   return { synced, failed };
-};
-
-export const startPlanVieSyncService = () => {
-  const sync = () => { void syncPendingPlanVieForms(); };
-  if (isOnline()) sync();
-  window.addEventListener('online', sync);
-  syncInterval = setInterval(sync, 30_000);
-  return () => {
-    window.removeEventListener('online', sync);
-    if (syncInterval) clearInterval(syncInterval);
-    syncInterval = null;
-  };
 };

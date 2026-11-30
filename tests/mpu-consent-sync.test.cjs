@@ -11,7 +11,10 @@ require.extensions['.ts'] = (module, filename) => {
 const auth = require('../app/utils/authFetch.ts');
 const cache = require('../app/utils/contractsCache.ts');
 const connectivity = require('../app/utils/victimsCache.ts');
+const currentUser = require('../app/utils/currentUser.ts');
 const { syncPendingContracts } = require('../app/utils/contractsSyncService.ts');
+
+const sessionAgent = { nomAgentFonarev: 'Agent de saisie', fonctionAgentFonarev: 'Chargée de protection' };
 
 function pendingConsent() {
   return {
@@ -25,10 +28,11 @@ function pendingConsent() {
   };
 }
 
-function simulate(t, record, handle) {
+function simulate(t, record, handle, readAgent = () => sessionAgent) {
   const state = { record };
   const calls = [];
   const progress = [];
+  t.mock.method(currentUser, 'getConnectedConsentAgent', readAgent);
   t.mock.method(auth, 'getAuthToken', () => 'session-de-test');
   t.mock.method(connectivity, 'isOnline', () => true);
   t.mock.method(cache, 'getAllPendingContracts', async () => state.record ? [structuredClone(state.record)] : []);
@@ -36,6 +40,7 @@ function simulate(t, record, handle) {
     if (!state.record || state.record.revision !== sent.revision) return false;
     if (checkpoint === undefined) state.record = null;
     else {
+      if (checkpoint.consentAgent) state.record.consentAgent = structuredClone(checkpoint.consentAgent);
       if (checkpoint.targetType) state.record.targetType = checkpoint.targetType;
       if (checkpoint.needsMpuReview) state.record.needsMpuReview = true;
       if (checkpoint.consentId !== undefined) Object.assign(state.record, { targetId: checkpoint.consentId, action: 'update' });
@@ -54,12 +59,12 @@ function simulate(t, record, handle) {
 
 // The API may accept the act and still return both signer fields as null.
 function unsignedAct() {
-  return { id: 13, victimeId: 25, incapableConsentir: false,
+  return { id: 13, victimeId: 25, incapableConsentir: false, ...sessionAgent,
     signatureBeneficiaire: null, signatureRepresentant: null,
     victime: { id: 25, age: '11', mention: 'MPU', documentVictime: [] } };
 }
 
-function simulateMpu(t, entry, existing = null) {
+function simulateMpu(t, entry, existing = null, readAgent) {
   const server = { act: existing, documents: [], uploadBodies: [], postBodies: [], patchBodies: [] };
   const fileKey = '31d62c9c-557d-4706-aa97-17aac9f083f2.png';
   const harness = simulate(t, entry, (method, path, init) => {
@@ -102,7 +107,7 @@ function simulateMpu(t, entry, existing = null) {
       return new Response(null, { status: 204 });
     }
     throw new Error('Unexpected request: ' + method + ' ' + path);
-  });
+  }, readAgent);
   return { ...harness, server, fileKey };
 }
 
@@ -205,38 +210,53 @@ test('a POST that persisted only the metadata is recovered by patching the missi
   assert.equal(state.record, null);
 });
 
-test('an offline MPU act saved with the operator as director is sent with the director’s name', async t => {
+test('an offline consent POST attributes the act to the agent who entered it before the session changed', async t => {
   const entry = pendingConsent();
-  Object.assign(entry.contractData, { nomAgentFonarev: 'Agent de saisie', fonctionAgentFonarev: 'Directeur Général' });
+  entry.consentAgent = { nomAgentFonarev: 'Agent de terrain', fonctionAgentFonarev: 'Assistante terrain' };
   const { server, sync, fileKey } = simulateMpu(t, entry);
   assert.equal((await sync()).synced, 1);
-  assert.equal(server.act.nomAgentFonarev, 'Patrick FATA MAKUNGA');
-  assert.equal(server.act.fonctionAgentFonarev, 'Directeur Général');
-  assert.equal(server.act.signatureBeneficiaire, fileKey);
+  assert.equal(server.postBodies[0].nomAgentFonarev, entry.consentAgent.nomAgentFonarev);
+  assert.equal(server.postBodies[0].fonctionAgentFonarev, entry.consentAgent.fonctionAgentFonarev);
+  assert.equal(server.postBodies[0].signatureBeneficiaire, fileKey);
 });
 
-test('resuming a partial MPU sync corrects only the director and attaches the captured signature', async t => {
+test('a consent PATCH stores the agent from the pending edit and only its changed fields', async t => {
   const entry = pendingConsent();
   Object.assign(entry, { targetId: 13, action: 'update', consentMetadataSynced: true, signatureFileKey: 'capture.png' });
-  const act = { ...unsignedAct(), lieuConsentement: 'Lieu confirmé', nomAgentFonarev: 'Agent de saisie', fonctionAgentFonarev: 'Directeur Général' };
+  entry.consentAgent = { nomAgentFonarev: 'Agent mandaté', fonctionAgentFonarev: 'Superviseur' };
+  const act = { ...unsignedAct(), lieuConsentement: 'Lieu confirmé', nomAgentFonarev: 'Patrick FATA MAKUNGA', fonctionAgentFonarev: 'Directeur Général' };
   const { server, sync } = simulateMpu(t, entry, act);
   assert.equal((await sync()).synced, 1);
-  assert.equal(server.act.nomAgentFonarev, 'Patrick FATA MAKUNGA');
-  assert.equal(server.act.fonctionAgentFonarev, 'Directeur Général');
+  assert.deepEqual(server.patchBodies, [{ ...entry.consentAgent, signatureBeneficiaire: 'capture.png' }]);
   assert.equal(server.act.lieuConsentement, 'Lieu confirmé');
-  assert.equal(server.act.signatureBeneficiaire, 'capture.png');
   assert.equal(server.uploadBodies.length, 0);
 });
 
-test('attaching a signature preserves a historical MPU signatory with another recorded function', async t => {
+test('a legacy consent with the director as agent keeps the actual session agent across retries', async t => {
   const entry = pendingConsent();
-  Object.assign(entry, { targetId: 13, action: 'update', consentMetadataSynced: true, signatureFileKey: 'capture.png' });
-  const act = { ...unsignedAct(), nomAgentFonarev: 'Signataire historique', fonctionAgentFonarev: 'Chargée de protection' };
-  const { server, sync } = simulateMpu(t, entry, act);
+  Object.assign(entry.contractData, { nomAgentFonarev: 'Patrick FATA MAKUNGA', fonctionAgentFonarev: 'Directeur Général' });
+  let connected = sessionAgent;
+  const { server, state, sync } = simulateMpu(t, entry, null, () => connected);
+  server.onCreate = () => new Response(null, { status: 503 });
+  assert.equal((await sync()).failed, 1);
+  assert.deepEqual(state.record.consentAgent, sessionAgent);
+  connected = { nomAgentFonarev: 'Autre utilisateur', fonctionAgentFonarev: 'Superviseur' };
+  delete server.onCreate;
   assert.equal((await sync()).synced, 1);
-  assert.deepEqual(server.patchBodies, [{ signatureBeneficiaire: 'capture.png' }]);
-  assert.equal(server.act.nomAgentFonarev, 'Signataire historique');
-  assert.equal(server.act.fonctionAgentFonarev, 'Chargée de protection');
+  assert.equal(server.postBodies.length, 2);
+  for (const posted of server.postBodies) {
+    assert.equal(posted.nomAgentFonarev, sessionAgent.nomAgentFonarev);
+    assert.equal(posted.fonctionAgentFonarev, sessionAgent.fonctionAgentFonarev);
+  }
+});
+
+test('a legacy consent stays queued without uploading its signature when the session identity is unavailable', async t => {
+  const entry = pendingConsent();
+  Object.assign(entry.contractData, { nomAgentFonarev: 'Patrick FATA MAKUNGA', fonctionAgentFonarev: 'Directeur Général' });
+  const { state, calls, sync } = simulateMpu(t, entry, null, () => null);
+  assert.equal((await sync()).failed, 1);
+  assert.equal(state.record.signatureDataUrl, entry.signatureDataUrl);
+  assert.ok(calls.every(([method]) => method === 'GET'));
 });
 
 test('explicit edits on an existing act accompany the signature without replaying unchanged offline fields', async t => {
@@ -309,7 +329,7 @@ test('an older queue item without a local signer flag uses the signer on the rem
 test('an offline MPU create for an existing consent patches it; validation errors reach the settings and preserve the drawing', async t => {
   const act = {
     ...unsignedAct(), informeMpu: false, decisionConsentement: 'accepte', dateConsentement: '2026-11-26',
-    lieuConsentement: 'Ancien lieu', nomAgentFonarev: 'Patrick FATA MAKUNGA', fonctionAgentFonarev: 'Directeur Général',
+    lieuConsentement: 'Ancien lieu',
   };
   const { sync, progress, calls, state, server, fileKey } = simulateMpu(t, pendingConsent(), act);
   server.onPatch = () => Response.json({ message: ['property signatureBeneficiaire should not exist'] }, { status: 400 });
@@ -440,4 +460,29 @@ test('LUC signature uploads prefer a stable reference and still accept legacy UR
       assert.equal(calls.length, 2);
     });
   }
+});
+
+test('retrying a queued LUC contract after a rejected POST reuses the uploaded signature', async t => {
+  const entry = { id: 8, victimId: 25, targetType: 'contrat', createdAt: 200,
+    contractData: { victimeId: 25 }, signatureDataUrl: 'data:image/png;base64,YQ==' };
+  let attempts = 0;
+  const { sync, state, calls } = simulate(t, entry, (method, path, init) => {
+    if (method === 'POST' && path === '/minio/files/upload') {
+      return Response.json({ filename: 'signature-luc.png' }, { status: 201 });
+    }
+    assert.equal(method, 'POST');
+    assert.equal(path, '/contrat');
+    assert.equal(JSON.parse(init.body).signature, 'signature-luc.png');
+    attempts++;
+    return attempts === 1
+      ? Response.json({ message: 'Accès refusé' }, { status: 403 })
+      : Response.json({ id: 41 }, { status: 201 });
+  });
+
+  assert.equal((await sync('contrat')).failed, 1);
+  assert.equal(state.record.signatureDataUrl, entry.signatureDataUrl);
+  assert.deepEqual(calls, [['POST', '/minio/files/upload'], ['POST', '/contrat']]);
+  assert.equal((await sync('contrat')).synced, 1);
+  assert.deepEqual(calls, [['POST', '/minio/files/upload'], ['POST', '/contrat'], ['POST', '/contrat']]);
+  assert.equal(state.record, null);
 });

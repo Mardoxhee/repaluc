@@ -7,7 +7,6 @@ import { getAuthToken } from './authFetch';
 import type { SyncProgressCallback } from './syncProgress';
 
 let isSyncing = false;
-let syncInterval: NodeJS.Timeout | null = null;
 
 const uploadDoc = async (doc: PendingVictimDoc): Promise<string> => {
   const file = new File([doc.fileData], doc.fileName, { type: doc.mimeType || 'application/octet-stream' });
@@ -141,30 +140,4 @@ export const syncPendingVictimDocs = async (
   }
 
   return { synced, failed, skipped };
-};
-
-export const startVictimDocsSyncService = () => {
-  if (isOnline()) {
-    syncPendingVictimDocs();
-  }
-
-  const handleOnline = () => {
-    syncPendingVictimDocs();
-  };
-
-  window.addEventListener('online', handleOnline);
-
-  syncInterval = setInterval(() => {
-    if (isOnline()) {
-      syncPendingVictimDocs();
-    }
-  }, 30000);
-
-  return () => {
-    window.removeEventListener('online', handleOnline);
-    if (syncInterval) {
-      clearInterval(syncInterval);
-      syncInterval = null;
-    }
-  };
 };

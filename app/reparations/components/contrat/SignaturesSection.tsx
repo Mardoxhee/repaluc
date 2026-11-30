@@ -3,7 +3,6 @@ import React from 'react';
 import { Clock, Wifi } from 'lucide-react';
 import type { Victim, Contrat, SaveMessage, ContractForm } from './types';
 import type { PendingContract } from '../../../utils/contractsCache';
-import { signataireFonarevMpu } from '../../constants/directionFonarev';
 
 interface SignaturesSectionProps {
     victim: Victim;
@@ -53,7 +52,6 @@ export const SignaturesSection: React.FC<SignaturesSectionProps> = ({
     documentActionLabel = 'le contrat',
 }) => {
     const previewSignature = localDrawing || signatureUrl;
-    const signataireMpu = isMpuConsentement ? signataireFonarevMpu(pendingOfflineContrat?.contractData ?? existingContrat) : undefined;
     const pendingMpu = isMpuConsentement && !!pendingOfflineContrat;
     const updateField = (field: keyof ContractForm, value: string) => {
         setContractForm((prev) => ({ ...prev, [field]: value }));
@@ -94,7 +92,7 @@ export const SignaturesSection: React.FC<SignaturesSectionProps> = ({
                                 <span>Nom :</span>
                                 <input
                                     type="text"
-                                    value={signataireMpu?.nomAgentFonarev ?? contractForm.fonarevNom}
+                                    value={contractForm.fonarevNom}
                                     readOnly={isMpuConsentement}
                                     onChange={(e) => updateField('fonarevNom', e.target.value)}
                                     className="min-w-0 flex-1 border-b border-dotted border-gray-400 bg-transparent px-1 outline-none"
@@ -104,7 +102,7 @@ export const SignaturesSection: React.FC<SignaturesSectionProps> = ({
                                 <span>Fonction :</span>
                                 <input
                                     type="text"
-                                    value={signataireMpu?.fonctionAgentFonarev ?? contractForm.fonarevFonction}
+                                    value={contractForm.fonarevFonction}
                                     readOnly={isMpuConsentement}
                                     onChange={(e) => updateField('fonarevFonction', e.target.value)}
                                     className="min-w-0 flex-1 border-b border-dotted border-gray-400 bg-transparent px-1 outline-none"

@@ -9,6 +9,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 
 const { hasLocalSession, rememberLocalSession, endLocalSession } = require('../app/utils/authSession.ts');
 const { authenticatedFetch } = require('../app/utils/authFetch.ts');
+const { getConnectedConsentAgent } = require('../app/utils/currentUser.ts');
 
 function storageWith(entries = {}) {
   const items = new Map(Object.entries(entries));
@@ -35,11 +36,10 @@ test('explicit sign-out ends the stored session and preserves the offline data',
   assert.equal(storage.getItem('offline-work'), 'pending');
 });
 
-test('victim requests returning 401 and 403 leave the local session available after reload', async t => {
-  const storage = storageWith({ token: 'saved-token', repaluc_auth: '{"username":"test","ts":1}' });
+function useBrowserStorage(t, storage) {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: storage } });
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   t.after(() => {
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
@@ -47,6 +47,26 @@ test('victim requests returning 401 and 403 leave the local session available af
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
     else delete globalThis.localStorage;
   });
+}
+
+test('a shared offline device attributes MPU consent to the active account', t => {
+  const storage = storageWith();
+  useBrowserStorage(t, storage);
+  rememberLocalSession(storage, 'agent.actif');
+  storage.setItem('usr', JSON.stringify({ username: 'ancien.compte', nom: 'Autre opérateur', fonction: { fonction: 'Autre fonction' } }));
+  assert.deepEqual(getConnectedConsentAgent(), { nomAgentFonarev: 'agent.actif' });
+
+  for (const fonction of [{ fonction: 'Agente terrain' }, { libelle: 'Agente terrain' }]) {
+    storage.setItem('usr', JSON.stringify({ username: 'agent.actif', prenom: 'Marie', nom: 'Agent', fonction }));
+    assert.deepEqual(getConnectedConsentAgent(), { nomAgentFonarev: 'Marie Agent', fonctionAgentFonarev: 'Agente terrain' });
+  }
+  endLocalSession(storage);
+  assert.equal(getConnectedConsentAgent(), undefined);
+});
+
+test('victim requests returning 401 and 403 leave the local session available after reload', async t => {
+  const storage = storageWith({ token: 'saved-token', repaluc_auth: '{"username":"test","ts":1}' });
+  useBrowserStorage(t, storage);
   let status = 401;
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     assert.equal(init.headers.get('Authorization'), 'Bearer saved-token');

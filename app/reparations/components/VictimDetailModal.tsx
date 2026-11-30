@@ -38,7 +38,6 @@ import { deletePendingVictimDocById, getPendingDocsForVictim, getPendingVictimDo
 import { authenticatedFetch } from '@/app/utils/authFetch';
 import { getVictimFileUrl, listVictimDocuments } from '@/app/utils/victimDocumentApi';
 import { savePendingVictimUpdate } from '@/app/utils/victimUpdatesCache';
-import { syncPendingVictimUpdates } from '@/app/utils/victimUpdatesSyncService';
 
 const downloadBlob = async (blob: Blob, filename: string) => {
   const url = URL.createObjectURL(blob);
@@ -264,7 +263,8 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
 
     setSavingCampDetails(true);
     try {
-      if (!isOnline()) {
+      const savedLocally = !isOnline();
+      if (savedLocally) {
         await savePendingVictimUpdate(currentVictim.id, payload);
       } else {
         const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://10.140.0.106:8006';
@@ -293,16 +293,12 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
       setCurrentVictim(updatedVictim);
       onVictimUpdate?.(updatedVictim);
 
-      if (isOnline()) {
-        syncPendingVictimUpdates().catch(() => undefined);
-      }
-
       await Swal.fire({
         icon: 'success',
         title: 'Détails du camp enregistrés',
-        text: isOnline()
-          ? 'Les informations ont été mises à jour.'
-          : 'Les informations sont sauvegardées hors ligne et seront synchronisées à la reconnexion.',
+        text: savedLocally
+          ? 'Les informations sont enregistrées sur cet appareil. Synchronisez-les depuis les Réglages.'
+          : 'Les informations ont été mises à jour.',
         timer: 1800,
         showConfirmButton: false,
       });
@@ -331,7 +327,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
         await Swal.fire({
           icon: 'warning',
           title: 'Sauvegarde hors ligne',
-          text: 'La mise à jour réseau a échoué. Les détails du camp sont gardés hors ligne et seront synchronisés plus tard.',
+          text: 'Les détails du camp sont enregistrés sur cet appareil. Synchronisez-les depuis les Réglages.',
           confirmButtonColor: '#901c67',
         });
       } catch {
@@ -853,7 +849,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
         const updatedVictim = { ...currentVictim, status: 'confirmé' };
         setCurrentVictim(updatedVictim);
         onVictimUpdate?.(updatedVictim);
-        alert('Confirmation enregistrée sur cet appareil. Elle sera synchronisée à la reconnexion.');
+        alert('Confirmation enregistrée sur cet appareil. Synchronisez-la depuis les Réglages.');
         return;
       }
 
@@ -884,7 +880,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
         const updatedVictim = { ...currentVictim, status: 'confirmé' };
         setCurrentVictim(updatedVictim);
         onVictimUpdate?.(updatedVictim);
-        alert('Confirmation conservée sur cet appareil. Elle sera synchronisée dès qu’une session valide sera disponible.');
+        alert('Confirmation enregistrée sur cet appareil. Synchronisez-la depuis les Réglages.');
       } else {
         alert('Erreur lors de la confirmation de la victime');
       }

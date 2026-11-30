@@ -10,7 +10,6 @@ import {
 } from '@/app/utils/victimUpdatesCache';
 
 let isSyncing = false;
-let syncInterval: NodeJS.Timeout | null = null;
 
 const patchVictim = async (item: PendingVictimUpdate): Promise<boolean> => {
   const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://10.140.0.106:8006';
@@ -100,30 +99,4 @@ export const syncPendingVictimUpdates = async (opts?: { onProgress?: SyncProgres
   }
 
   return { synced, failed, skipped };
-};
-
-export const startVictimUpdatesSyncService = () => {
-  if (isOnline()) {
-    syncPendingVictimUpdates();
-  }
-
-  const handleOnline = () => {
-    syncPendingVictimUpdates();
-  };
-
-  window.addEventListener('online', handleOnline);
-
-  syncInterval = setInterval(() => {
-    if (isOnline()) {
-      syncPendingVictimUpdates();
-    }
-  }, 30000);
-
-  return () => {
-    window.removeEventListener('online', handleOnline);
-    if (syncInterval) {
-      clearInterval(syncInterval);
-      syncInterval = null;
-    }
-  };
 };

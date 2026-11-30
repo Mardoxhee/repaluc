@@ -5,12 +5,11 @@ import { savePendingContract, getAllPendingContracts, getPendingTargetType } fro
 import { getVictimFileUrl } from '../../../utils/victimDocumentApi';
 import { getMpuConsentDocumentReference, getMpuSignatureFileKey, getMpuSignerField, resolveMpuSignatureUrl } from '../../../utils/mpuConsentSignature';
 import { authenticatedFetch, getAuthToken } from '../../../utils/authFetch';
-import { getConnectedAgentFullName } from '../../../utils/currentUser';
+import { getConnectedAgentFullName, getConnectedConsentAgent } from '../../../utils/currentUser';
 import type { PendingContract } from '../../../utils/contractsCache';
-import { syncPendingContracts } from '../../../utils/contractsSyncService';
 import type { Victim, Tranche, Contrat, Consentements, Representant, SaveMessage, ContractForm, ContractTemplateId, MesureReparationKey } from './types';
 import { getVictimBirthInfo } from '../../utils/victimBirthInfo';
-import { DIRECTEUR_GENERAL_FONAREV, signataireFonarevMpu } from '../../constants/directionFonarev';
+import { DIRECTEUR_GENERAL_FONAREV } from '../../constants/directionFonarev';
 import {
     cloneMesuresReparation,
     getContractPrejudiceOptions,
@@ -88,8 +87,8 @@ const getInitialContractForm = (victim: Victim, usesMpuConsentement: boolean): C
                 : 'Réparation Administrative',
         lieuSignature: [victim.territoire, victim.province].filter(Boolean).join(', ') || 'Goma',
         dateSignature: new Date().toISOString().split('T')[0],
-        fonarevNom: DIRECTEUR_GENERAL_FONAREV.nomAgentFonarev,
-        fonarevFonction: DIRECTEUR_GENERAL_FONAREV.fonctionAgentFonarev,
+        fonarevNom: DIRECTEUR_GENERAL_FONAREV.nom,
+        fonarevFonction: DIRECTEUR_GENERAL_FONAREV.fonction,
     };
 };
 
@@ -713,7 +712,6 @@ export function useContrat(victim: Victim, isMpuConsentement: boolean) {
                 const mpuPayload = {
                     victimeId: victim.id,
                     ...fields,
-                    ...signataireFonarevMpu(pendingOfflineContrat?.contractData ?? existingContrat),
                 };
 
                 const editingSavedAct = (existingContrat || pendingOfflineContrat?.targetId) &&
@@ -732,6 +730,7 @@ export function useContrat(victim: Victim, isMpuConsentement: boolean) {
                 }
                 const queued = await savePendingContract({
                     victimId: victim.id,
+                    consentAgent: getConnectedConsentAgent(),
                     contractData: documentKey
                         ? { ...mpuPayload, incapableConsentir: recorded?.incapableConsentir, [signerField]: documentKey }
                         : mpuPayload,
@@ -843,7 +842,7 @@ export function useContrat(victim: Victim, isMpuConsentement: boolean) {
                     setPendingOfflineContrat(queued);
                     pendingContractIdRef.current = queued.id ?? null;
                     setExistingContrat({ ...existingContrat, ...contractData } as unknown as Contrat);
-                    setSaveMessage({ type: 'success', text: 'Contrat modifié sur cet appareil. Il sera synchronisé dès qu’Internet et une session valide seront disponibles.' });
+                    setSaveMessage({ type: 'success', text: 'Contrat modifié sur cet appareil. Synchronisez-le depuis les Réglages.' });
                     setTimeout(() => setSaveMessage(null), 4000);
                     return true;
                 }
@@ -875,9 +874,7 @@ export function useContrat(victim: Victim, isMpuConsentement: boolean) {
             setPendingOfflineContrat(queued);
             pendingContractIdRef.current = queued.id ?? null;
 
-            await syncPendingContracts({ targetType: 'contrat' });
-
-            setSaveMessage({ type: 'success', text: 'Contrat enregistré (hors ligne si nécessaire). La synchronisation se fera automatiquement.' });
+            setSaveMessage({ type: 'success', text: 'Contrat enregistré sur cet appareil. Synchronisez-le depuis les Réglages.' });
             setTimeout(() => setSaveMessage(null), 3000);
             return true;
         } catch (error) {

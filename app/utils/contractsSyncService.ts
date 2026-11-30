@@ -3,8 +3,7 @@ import { getAllPendingContracts, getPendingTargetType, recordPendingContractSync
 import { fetchVictimDocumentTarget } from './victimDocumentTarget';
 import { isOnline } from './victimsCache';
 import { authenticatedFetch, getAuthToken } from './authFetch';
-import { getConnectedAgentFullName } from './currentUser';
-import { DIRECTEUR_GENERAL_FONAREV, signataireFonarevMpu } from '../reparations/constants/directionFonarev';
+import { getConnectedAgentFullName, getConnectedConsentAgent, type ConsentAgent } from './currentUser';
 import { getMpuConsentDocumentReference, getMpuSignerField, getMpuSignatureFileKey } from './mpuConsentSignature';
 import { readUploadedFileReference, readSyncHttpError } from './uploadResponse';
 import type { SyncProgressCallback } from './syncProgress';
@@ -109,21 +108,16 @@ function sameConsentValue(field: string, left: unknown, right: unknown): boolean
     return left === right;
 }
 
-function buildConsentPayload(item: PendingContract, consent: ServerConsent | undefined, field: string, key: string) {
+function buildConsentPayload(item: PendingContract, consent: ServerConsent | undefined, field: string, key: string, agent: ConsentAgent) {
     const data = consent && item.consentMetadataSynced ? (item.consentChanges ?? {}) : item.contractData ?? {};
-    const payload: Record<string, unknown> = { [field]: key };
+    const payload: Record<string, unknown> = { [field]: key, ...agent };
     for (const name of consentFields) {
         if (data[name] !== undefined) payload[name] = data[name];
     }
     if (typeof payload.dateConsentement === 'string') payload.dateConsentement = payload.dateConsentement.slice(0, 10);
     if (!consent) {
         payload.victimeId = Number(item.victimId);
-        Object.assign(payload, DIRECTEUR_GENERAL_FONAREV);
     } else {
-        if (consent.fonctionAgentFonarev === DIRECTEUR_GENERAL_FONAREV.fonctionAgentFonarev ||
-            data.nomAgentFonarev != null || data.fonctionAgentFonarev != null) {
-            Object.assign(payload, signataireFonarevMpu(consent.fonctionAgentFonarev ? consent : data));
-        }
         for (const name of Object.keys(payload)) {
             if (sameConsentValue(name, payload[name], consent[name])) delete payload[name];
         }
@@ -173,6 +167,9 @@ const syncConsent = async (item: PendingContract) => {
     if (data.victimeId != null && positiveId(data.victimeId) !== victimId) {
         throw new Error('La victime du consentement diffère de celle de la file locale. L’acte reste sur cet appareil.');
     }
+    // Older entries stored the director's display name in contractData, regardless of who signed in.
+    const agent = item.consentAgent ?? getConnectedConsentAgent();
+    if (!agent?.nomAgentFonarev) throw new Error('Impossible d’identifier l’agent connecté. L’acte reste sur cet appareil.');
     const consent = await findConsent(victimId);
     const targetId = positiveId(item.targetId);
     if ((targetId && targetId !== consent?.id) || (item.action === 'update' && !consent)) {
@@ -210,10 +207,10 @@ const syncConsent = async (item: PendingContract) => {
     }
     if (!key) throw new Error(missingSignature);
 
-    const payload = buildConsentPayload(item, consent, field, key);
+    const payload = buildConsentPayload(item, consent, field, key, agent);
     if (Object.keys(payload).length) {
         // Keep the MinIO filename even when creation fails before the server assigns an act ID.
-        if (!await recordPendingContractSync(item, { signatureFileKey: key, targetType: 'consentement-mpu' })) return false;
+        if (!await recordPendingContractSync(item, { signatureFileKey: key, targetType: 'consentement-mpu', consentAgent: agent })) return false;
         const resp = await authenticatedFetch(consent ? `${consentEndpoint()}/${consent.id}` : consentEndpoint(), {
             method: consent ? 'PATCH' : 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -248,16 +245,21 @@ const syncContract = async (item: PendingContract) => {
         if (type !== 'contrat') throw new Error('Le programme de la victime est indéterminé. Le document reste sur cet appareil.');
         if (!await recordPendingContractSync(item, { targetType: 'contrat' })) return false;
     }
-    const signature = item.signatureDataUrl
-        ? await uploadSignature(item.signatureDataUrl, item.victimId)
-        : item.contractData?.signature || item.contractData?.signatureBeneficiaire || item.contractData?.signatureRepresentant || 'SIG_ELEC';
     const isUpdate = item.action === 'update';
     if (isUpdate && !positiveId(item.targetId)) throw new Error('Identifiant du contrat à modifier manquant.');
+    let signature = item.signatureFileKey;
+    if (!signature && item.signatureDataUrl) {
+        signature = await uploadSignature(item.signatureDataUrl, item.victimId);
+        // A retry can reuse the uploaded file even if the contract itself was rejected.
+        if (!/[?&]X-Amz-(?:Signature|Credential)=/i.test(signature) &&
+            !await recordPendingContractSync(item, { signatureFileKey: signature })) return false;
+    }
+    const finalSignature = signature || item.contractData?.signature || item.contractData?.signatureBeneficiaire || item.contractData?.signatureRepresentant || 'SIG_ELEC';
     const endpoint = `${getBaseUrl()}/contrat${isUpdate ? `/${item.targetId}` : ''}`;
     const resp = await authenticatedFetch(endpoint, {
         method: isUpdate ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildContractPayload(item, signature)),
+        body: JSON.stringify(buildContractPayload(item, finalSignature)),
     });
     if (!resp.ok) throw await readSyncHttpError(resp, 'Enregistrement du contrat');
     return recordPendingContractSync(item);
@@ -294,27 +296,12 @@ const runPendingContracts = async (opts: SyncOptions) => {
 
 export const syncPendingContracts = (opts: SyncOptions = {}) => {
     const run = () => runPendingContracts(opts);
-    // The settings and automatic LUC sync may start together or run in separate tabs.
+    // Manual sends from different settings tabs must not write the same queued item concurrently.
     const result = queuedSync.then(() => typeof navigator !== 'undefined' && navigator.locks
         ? navigator.locks.request('fonops-pending-contracts', run)
         : run());
     queuedSync = result.catch(() => {});
     return result;
-};
-
-export const startContractsSyncService = () => {
-    const syncOnlineContracts = () => {
-        if (isOnline()) {
-            void syncPendingContracts({ targetType: 'contrat' }).catch(error => console.warn('[ContractsSyncService]', error));
-        }
-    };
-    syncOnlineContracts();
-    window.addEventListener('online', syncOnlineContracts);
-    const interval = setInterval(syncOnlineContracts, 30000);
-    return () => {
-        window.removeEventListener('online', syncOnlineContracts);
-        clearInterval(interval);
-    };
 };
 
 // Vérifier s'il y a des contrats en attente

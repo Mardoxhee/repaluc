@@ -1,5 +1,6 @@
 // IndexedDB utilitaire pour les contrats en attente de synchronisation
 import { getMpuSignerField, getMpuSignatureFileKey } from './mpuConsentSignature';
+import type { ConsentAgent } from './currentUser';
 
 const DB_NAME = 'ContractsDB';
 const DB_VERSION = 1;
@@ -18,6 +19,7 @@ export interface PendingContract {
     action?: 'create' | 'update';
     targetId?: number;
     revision?: number;
+    consentAgent?: ConsentAgent;
     consentMetadataSynced?: boolean;
     consentChanges?: Record<string, unknown>;
     createdAt: number;
@@ -152,7 +154,7 @@ export const getAllPendingContracts = async (): Promise<PendingContract[]> => {
 
 // A new signature or edit saved while the request is in flight must stay queued.
 export const recordPendingContractSync = async (
-    sent: PendingContract, checkpoint?: { signatureFileKey?: string; consentId?: number; needsMpuReview?: true; targetType?: PendingContract['targetType'] }
+    sent: PendingContract, checkpoint?: { signatureFileKey?: string; consentId?: number; consentAgent?: ConsentAgent; needsMpuReview?: true; targetType?: PendingContract['targetType'] }
 ): Promise<boolean> => {
     const localId = sent.id;
     if (localId == null) throw new Error('Identifiant local de l’acte manquant.');
@@ -172,6 +174,7 @@ export const recordPendingContractSync = async (
                     ...current,
                     ...(checkpoint.needsMpuReview ? { needsMpuReview: true } : {}),
                     ...(checkpoint.targetType ? { targetType: checkpoint.targetType } : {}),
+                    ...(checkpoint.consentAgent ? { consentAgent: checkpoint.consentAgent } : {}),
                     ...(checkpoint.consentId !== undefined ? { targetId: checkpoint.consentId, action: 'update' } : {}),
                     ...(checkpoint.signatureFileKey !== undefined ? { signatureFileKey: checkpoint.signatureFileKey } : {}),
                 });
