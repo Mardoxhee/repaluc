@@ -33,6 +33,9 @@ async function pairingStorageKey(token: string, victimId: number, kind: CaptureK
 
 export default function PhoneCaptureDialog({ victimId, kind, onSaved, onClose }: Props) {
   const [qr, setQr] = useState('');
+  const [phoneConnected, setPhoneConnected] = useState(false);
+  const [showCodeAgain, setShowCodeAgain] = useState(false);
+  const qrVisible = qr && (!phoneConnected || showCodeAgain);
   const [message, setMessage] = useState('Préparation du QR code…');
   const [done, setDone] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -100,6 +103,8 @@ export default function PhoneCaptureDialog({ victimId, kind, onSaved, onClose }:
     setDone(false);
     setFailed(false);
     setQr('');
+    setPhoneConnected(false);
+    setShowCodeAgain(false);
     setMessage('Préparation du QR code…');
 
     async function start() {
@@ -148,7 +153,6 @@ export default function PhoneCaptureDialog({ victimId, kind, onSaved, onClose }:
       const qrImage = await toDataURL(url.href, { width: 300, margin: 4 });
       if (signal.aborted) return;
       const endpoint = captureEndpoint(current.id);
-      const waiting = 'Scannez ce QR code avec l’appareil photo du téléphone.';
       const finish = () => {
         clearTimeout(expiryTimer);
         storePairing(storageKey, null);
@@ -173,8 +177,11 @@ export default function PhoneCaptureDialog({ victimId, kind, onSaved, onClose }:
             return;
           }
           if (status.state === 'waiting') {
+            setPhoneConnected(!!status.phoneConnected);
             setQr(qrImage);
-            setMessage(waiting);
+            setMessage(status.phoneConnected
+              ? 'Téléphone connecté. Confirmez l’envoi de la photo sur le téléphone et gardez cette fenêtre ouverte.'
+              : 'Scannez ce QR code avec l’appareil photo du téléphone.');
           } else if (status.state === 'uploaded') {
             setQr('');
             if (!committed.current) {
@@ -248,12 +255,15 @@ export default function PhoneCaptureDialog({ victimId, kind, onSaved, onClose }:
             <p className="mt-1 text-sm text-gray-600">{kind === 'portrait' ? 'Photo de la victime' : 'Pièce d’identité'}</p></div>
           <button ref={closeButton} type="button" onClick={close} aria-label="Fermer" className="rounded p-1 text-gray-500 hover:bg-gray-100"><X size={20} /></button>
         </div>
-        {qr && <img src={qr} alt="QR code à scanner sur le téléphone" width={300} height={300} className="mx-auto mt-3 h-auto max-w-full" />}
+        {qrVisible && <img src={qr} alt="QR code à scanner sur le téléphone" width={300} height={300} className="mx-auto mt-3 h-auto max-w-full" />}
         <div className="mt-4 flex items-start gap-2 text-sm text-gray-700" role="status">
           {done && <CheckCircle2 size={18} className="shrink-0 text-green-700" />}<p>{message}</p>
         </div>
-        {qr && <p className="mt-2 text-xs text-gray-500">Gardez cette fenêtre ouverte pendant la prise de vue. Le lien est valable 15 minutes.</p>}
-        {qr && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname) && <p className="mt-2 text-sm text-amber-800">Pour scanner depuis un autre appareil, ouvrez l’application sur une adresse HTTPS accessible au téléphone.</p>}
+        {qrVisible && <p className="mt-2 text-xs text-gray-500">Gardez cette fenêtre ouverte pendant la prise de vue. Le lien est valable 15 minutes.</p>}
+        {qrVisible && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname) && <p className="mt-2 text-sm text-amber-800">Pour scanner depuis un autre appareil, ouvrez l’application sur une adresse HTTPS accessible au téléphone.</p>}
+        {qr && phoneConnected && <button type="button" aria-expanded={showCodeAgain} onClick={() => setShowCodeAgain(value => !value)} className="mt-3 text-sm font-medium text-blue-700 underline">
+          {showCodeAgain ? 'Masquer le QR code' : 'Réafficher le QR code'}
+        </button>}
         <div className="mt-5 flex justify-end gap-2 border-t border-gray-200 pt-3">
           {failed && <button type="button" onClick={() => setAttempt(value => value + 1)} className="rounded bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">Réessayer</button>}
           <button type="button" onClick={close} className="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">{done || failed ? 'Fermer' : 'Annuler'}</button>

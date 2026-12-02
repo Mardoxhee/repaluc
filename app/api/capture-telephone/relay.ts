@@ -87,28 +87,39 @@ async function reserve(dir: string, group: string, limit: number, window: number
   throw new RelayError(429, 'Trop de captures demandées. Réessayez plus tard.');
 }
 
-async function bytes(request: Request, limit: number) {
+async function bytes(request: Request, limit: number, uploadExpiresAt?: number) {
   if (Number(request.headers.get('content-length')) > limit) throw new RelayError(413, 'Fichier trop volumineux.');
-  const reader = request.body?.getReader();
-  if (!reader) throw new RelayError(400, 'Données manquantes.');
+  if (!request.body) throw new RelayError(400, 'Données manquantes.');
+  const reader = request.body.getReader();
   const chunks: Buffer[] = [];
   let size = 0;
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    void reader.cancel().catch(() => {});
-  }, 60_000);
+  let timeoutError: RelayError | undefined;
+  function armTimeout() {
+    const timeoutMs = uploadExpiresAt === undefined ? 60_000 : Math.min(60_000, uploadExpiresAt - Date.now());
+    return setTimeout(() => {
+      timeoutError = uploadExpiresAt !== undefined && Date.now() >= uploadExpiresAt
+        ? new RelayError(410, 'Ce QR code a expiré pendant le transfert.')
+        : new RelayError(408, 'Le relais ne reçoit plus de données. Vérifiez la connexion puis réessayez.');
+      void reader.cancel().catch(() => {});
+    }, Math.max(0, timeoutMs));
+  }
+  let timeout = armTimeout();
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (timedOut) throw new RelayError(408, 'Le transfert a pris trop de temps. Réessayez.');
+      if (timeoutError) throw timeoutError;
       if (done) break;
-      size += value.length;
+      if (!value.byteLength) continue;
+      size += value.byteLength;
       if (size > limit) {
         void reader.cancel().catch(() => {});
         throw new RelayError(413, 'Fichier trop volumineux.');
       }
       chunks.push(Buffer.from(value));
+      if (uploadExpiresAt !== undefined) {
+        clearTimeout(timeout);
+        timeout = armTimeout();
+      }
     }
   } finally {
     clearTimeout(timeout);
@@ -214,8 +225,17 @@ export async function accessCapture(request: Request, id: string) {
   }
   assertActive(meta.expiresAt);
   const blob = join(dir, 'photo');
-  const status = (terminal: string | undefined, uploaded: boolean) =>
-    Response.json({ kind: meta.kind, state: photoState(terminal, uploaded), expiresAt: meta.expiresAt }, { headers });
+  const connected = join(dir, 'phone-connected');
+  async function status(terminal: string | undefined, uploaded: boolean) {
+    const state = photoState(terminal, uploaded);
+    let phoneConnected = !!(await optionalFile(connected));
+    if (!phoneConnected && phone && request.method === 'GET' && !file) {
+      try { await writeFile(connected, '', { flag: 'wx', mode: 0o600 }); }
+      catch (error) { if (!missing(error, 'EEXIST')) throw error; }
+      phoneConnected = true;
+    }
+    return Response.json({ kind: meta.kind, state, phoneConnected, expiresAt: meta.expiresAt }, { headers });
+  }
 
   if (request.method === 'DELETE') {
     await publish(dir, 'terminal', 'cancel');
@@ -232,7 +252,7 @@ export async function accessCapture(request: Request, id: string) {
     if (uploads >= 4) throw new RelayError(429, 'Le transfert est occupé. Réessayez dans un instant.');
     uploads++;
     try {
-      const data = await bytes(request, maxFileBytes);
+      const data = await bytes(request, maxFileBytes, meta.expiresAt);
       if (data.length <= 28) throw new RelayError(400, 'Photo chiffrée incomplète.');
       assertActive(meta.expiresAt);
       const sum = digest(data);

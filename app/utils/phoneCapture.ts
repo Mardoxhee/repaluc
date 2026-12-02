@@ -3,6 +3,7 @@ export type CaptureKind = 'portrait' | 'identity';
 export type CaptureStatus = {
   kind: CaptureKind;
   state: 'waiting' | 'uploaded' | 'received';
+  phoneConnected?: boolean;
   expiresAt: number;
 };
 
@@ -19,8 +20,72 @@ export async function captureRequest(url: string, token: string, options: Reques
 }
 
 export async function readCaptureStatus(id: string, token: string, signal?: AbortSignal): Promise<CaptureStatus> {
-  const response = await captureRequest(captureEndpoint(id), token, { signal });
-  return response.json();
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(cancel, 15_000);
+  try {
+    const response = await captureRequest(captureEndpoint(id), token, { signal: controller.signal });
+    return await response.json();
+  } catch (error) {
+    if (controller.signal.aborted && !signal?.aborted) throw new Error('Le relais de capture ne répond pas.');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+export function uploadPhoneCapture(
+  id: string, token: string, encrypted: Blob, onProgress: (loaded: number, total: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    let timeout: ReturnType<typeof setTimeout>;
+    let loaded = 0;
+    const restartTimeout = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        reject(new Error(loaded >= encrypted.size
+          ? 'Le relais n’a pas confirmé la réception. Vous pouvez réessayer avec la photo conservée.'
+          : 'L’envoi est interrompu depuis une minute. Vérifiez la connexion puis réessayez.'));
+        request.abort();
+      }, 60_000);
+    };
+    const progress = (bytes: number) => {
+      if (bytes <= loaded) return;
+      loaded = Math.min(bytes, encrypted.size);
+      onProgress(loaded, encrypted.size);
+      restartTimeout();
+    };
+    request.upload.onprogress = event => progress(event.loaded);
+    request.upload.onload = () => progress(encrypted.size);
+    request.onload = () => {
+      clearTimeout(timeout);
+      const result = request.response;
+      if (request.status >= 200 && request.status < 300) {
+        if (result?.state === 'uploaded' || result?.state === 'received') resolve();
+        else reject(new Error('Le relais a renvoyé une réponse inattendue. La photo peut être renvoyée.'));
+        return;
+      }
+      const detail = typeof result?.message === 'string' ? result.message : 'Le transfert a échoué.';
+      const reason = request.status === 413 ? 'Cette photo dépasse la taille acceptée par le serveur (HTTP 413).'
+        : detail + ' (HTTP ' + request.status + ')';
+      reject(Object.assign(new Error(reason), { status: request.status }));
+    };
+    request.onerror = request.onabort = () => {
+      clearTimeout(timeout);
+      reject(new Error('Connexion au relais interrompue. La photo peut être renvoyée.'));
+    };
+    request.open('PUT', captureEndpoint(id));
+    request.setRequestHeader('Authorization', 'Bearer ' + token);
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    request.responseType = 'json';
+    onProgress(0, encrypted.size);
+    request.send(encrypted);
+    restartTimeout();
+  });
 }
 
 export function newCaptureKey(): string {

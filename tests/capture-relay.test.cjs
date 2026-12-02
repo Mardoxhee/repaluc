@@ -53,7 +53,21 @@ function access(id, token, method = 'GET', { body, file, type = 'application/oct
   const url = base + '/' + id + (file ? '?file=1' : '');
   return handlers[method](new Request(url, {
     method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': type }, body,
+    ...(body instanceof ReadableStream && { duplex: 'half' }),
   }), { params: Promise.resolve({ id }) });
+}
+
+function streamUpload(id, token) {
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  return {
+    result: access(id, token, 'PUT', { body: readable }),
+    async chunk(value) {
+      await writer.write(value);
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    close: () => writer.close(),
+  };
 }
 
 test('dossier vérifié sur le serveur, rôles distincts, métadonnées privées', async t => {
@@ -64,15 +78,18 @@ test('dossier vérifié sur le serveur, rôles distincts, métadonnées privées
   const meta = await readFile(join(dir, id, 'meta'), 'utf8');
   for (const secret of [phoneToken, desktopToken, 'operator', 'victimId']) assert.ok(!meta.includes(secret));
   assert.equal((await stat(join(dir, id, 'meta'))).mode & 0o777, 0o600);
-  for (const token of [phoneToken, desktopToken]) {
-    const response = await access(id, token);
-    assert.deepEqual(await response.json(), { kind: 'identity', state: 'waiting', expiresAt });
-    assert.match(response.headers.get('cache-control'), /no-store/);
-  }
   for (const [token, method, options] of [
     ['invalid', 'GET', {}], [phoneToken, 'GET', { file: true }],
     [desktopToken, 'PUT', { body: small }], [phoneToken, 'PATCH', {}], [phoneToken, 'DELETE', {}],
   ]) assert.equal((await access(id, token, method, options)).status, 403);
+  const desktopStatus = async () => (await access(id, desktopToken)).json();
+  assert.deepEqual(await desktopStatus(), { kind: 'identity', state: 'waiting', expiresAt, phoneConnected: false });
+  const scans = await Promise.all([access(id, phoneToken), access(id, phoneToken)]);
+  for (const response of scans) {
+    assert.deepEqual(await response.json(), { kind: 'identity', state: 'waiting', expiresAt, phoneConnected: true });
+    assert.match(response.headers.get('cache-control'), /no-store/);
+  }
+  assert.equal((await desktopStatus()).phoneConnected, true);
   assert.equal((await access(id, desktopToken, 'PATCH')).status, 409);
   assert.equal((await access(id, desktopToken, 'GET', { file: true })).status, 409);
 });
@@ -110,7 +127,7 @@ test('un seul transfert concurrent gagne, un retry est idempotent même après c
   assert.equal((await access(id, phoneToken, 'PUT', { body: options[1 - winner] })).status, 409);
   assert.equal((await (await access(id, phoneToken)).json()).state, 'received');
   assert.equal((await access(id, desktopToken, 'GET', { file: true })).status, 410);
-  assert.deepEqual((await readdir(join(dir, id))).sort(), ['meta', 'terminal']);
+  assert.deepEqual((await readdir(join(dir, id))).sort(), ['meta', 'phone-connected', 'terminal']);
 });
 
 test('annulation, expiration et bornes du transfert sont appliquées par le serveur', async t => {
@@ -135,4 +152,46 @@ test('quota de créations concurrentes par opérateur', async t => {
   const outcomes = await Promise.all(Array.from({ length: 14 }, () => create()));
   assert.equal(outcomes.filter(r => r.status === 201).length, 12);
   assert.equal(outcomes.filter(r => r.status === 429).length, 2);
+});
+
+test('un envoi lent qui progresse au-delà de 60 secondes arrive en entier', async t => {
+  await fixture(t);
+  const { id, phoneToken, desktopToken } = await session();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const upload = streamUpload(id, phoneToken);
+  await upload.chunk(small);
+  t.mock.timers.tick(40_000);
+  await upload.chunk(small);
+  t.mock.timers.tick(40_000);
+  await upload.close();
+  assert.equal((await upload.result).status, 200);
+  const bytes = await access(id, desktopToken, 'GET', { file: true });
+  assert.deepEqual(Buffer.from(await bytes.arrayBuffer()), Buffer.concat([small, small]));
+});
+
+test('60 secondes sans octet reçu libèrent le transfert pour une nouvelle tentative', async t => {
+  await fixture(t);
+  const { id, phoneToken, desktopToken } = await session();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const upload = streamUpload(id, phoneToken);
+  await upload.chunk(small);
+  t.mock.timers.tick(59_000);
+  await upload.chunk(Buffer.alloc(0));
+  t.mock.timers.tick(1_000);
+  assert.equal((await upload.result).status, 408);
+  assert.equal((await (await access(id, desktopToken)).json()).state, 'waiting');
+  assert.equal((await access(id, phoneToken, 'PUT', { body: small })).status, 200);
+});
+
+test('la progression du transfert ne prolonge pas la validité du QR', async t => {
+  const dir = await fixture(t);
+  const { id, phoneToken, expiresAt } = await session();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: expiresAt - 3000 });
+  const upload = streamUpload(id, phoneToken);
+  await upload.chunk(small);
+  t.mock.timers.tick(2000);
+  await upload.chunk(small);
+  t.mock.timers.tick(1000);
+  assert.equal((await upload.result).status, 410);
+  assert.ok(!(await readdir(join(dir, id))).includes('photo'));
 });
