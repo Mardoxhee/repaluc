@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Camera, CheckCircle2, Download, ImagePlus, LoaderCircle } from 'lucide-react';
-import { uploadPhoneCapture, decryptCapture, encryptCapture, newCaptureKey, readCaptureStatus, type CaptureStatus } from '@/app/utils/phoneCapture';
-import { readDraft, recordDelivery, removeDraft, saveDraft, storageMessage, type PhoneDraft } from './captureDraft';
+import { uploadPhoneCapture, decryptCapture, encryptCapture, matchesReceivedPhoto, newCaptureKey, readCaptureStatus, type CaptureStatus } from '@/app/utils/phoneCapture';
+import { readDraft, removeDraft, saveDraft, storageMessage, type PhoneDraft } from './captureDraft';
 import { preparePhoto } from './preparePhoto';
 import { withDeviceDeadline } from './deviceDeadline';
 
@@ -26,13 +26,14 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
   const { id, token, key } = invitation;
   const [status, setStatus] = useState<CaptureStatus | null>(null);
   const [draft, setDraft] = useState<PhoneDraft>();
+  const [durable, setDurable] = useState(false);
   const [photo, setPhoto] = useState<Blob>();
   const [preview, setPreview] = useState('');
   const [actionError, setActionError] = useState('');
   const [networkError, setNetworkError] = useState('');
   const [restoreError, setRestoreError] = useState('');
   const [restoreCount, setRestoreCount] = useState(0);
-  const error = restoreError || actionError || networkError;
+  const error = actionError || networkError || restoreError;
   const [unavailable, setUnavailable] = useState(false);
   const [ready, setReady] = useState(false);
   const [step, setStep] = useState('');
@@ -46,30 +47,38 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
   const locked = useRef(false);
+  const storageReadable = useRef(false);
 
   useEffect(() => {
     let active = true;
     async function restore() {
       setRestoreError('');
+      setReady(false);
+      storageReadable.current = false;
       if (!window.crypto?.subtle) {
         setRestoreError('Ouvrez le lien de capture en HTTPS pour pouvoir transmettre la photo de façon sécurisée.');
         return;
       }
       try {
         const saved = await readDraft(id);
+        if (!active) return;
         if (saved) {
           const image = await withDeviceDeadline(decryptCapture(saved.encrypted, key), 20_000, 'Le téléphone ne parvient pas à relire la photo conservée. Réessayez.');
           if (!active) return;
           setDraft(saved);
           setPhoto(image);
+          setDurable(true);
         }
-        if (active) setReady(true);
+        storageReadable.current = true;
+        setReady(true);
       } catch (cause) {
-        if (active) setRestoreError(storageMessage(cause));
+        if (!active) return;
+        setRestoreError(storageMessage(cause) + ' Vous pouvez prendre une photo ou réessayer de récupérer la copie locale.');
+        setReady(true);
       }
     }
     void restore();
-    return () => { active = false; };
+    return () => { active = false; storageReadable.current = false; };
   }, [id, key, restoreCount]);
 
   useEffect(() => {
@@ -127,9 +136,31 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
     };
   }, [id, token, refreshCount, refresh, unavailable, awaitingReceipt]);
 
+  const receivedDigest = status?.state === 'received' ? status.receivedDigest : undefined;
+  useEffect(() => {
+    if (!receivedDigest || !draft || draft.accepted) return;
+    let active = true;
+    // A reload or a lost PUT response can leave a perfectly good draft without a local receipt.
+    void withDeviceDeadline(matchesReceivedPhoto(draft.encrypted, receivedDigest), 15_000, 'Vérification interrompue.')
+      .then(matches => {
+        if (!active) return;
+        if (matches) {
+          setActionError('');
+          setConflict(false);
+          setDraft({ ...draft, submitted: true, accepted: true });
+        } else {
+          setConflict(true);
+          setActionError('L’ordinateur a reçu une autre photo pour ce QR code. Vous pouvez enregistrer celle-ci et ouvrir un nouveau QR code.');
+        }
+      }).catch(() => {
+        if (active) setActionError('Le téléphone n’a pas pu vérifier le reçu. Appuyez sur « Vérifier cet envoi ».');
+      });
+    return () => { active = false; };
+  }, [draft, receivedDigest]);
+
   const received = ready && status?.state === 'received' && (!draft || draft.accepted);
   useEffect(() => {
-    if (!received || !draft) return;
+    if (!received || !draft || !durable) return;
     let active = true;
     void removeDraft(draft).then(() => {
       if (active) { setDraft(undefined); setPhoto(undefined); }
@@ -137,7 +168,7 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
       if (active) setActionError('La photo a été reçue. La copie temporaire reste sur le téléphone.');
     });
     return () => { active = false; };
-  }, [id, draft, received]);
+  }, [draft, durable, received]);
 
   function selectPhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -156,10 +187,21 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
       setStep('Chiffrement de la photo…');
       const encrypted = await withDeviceDeadline(encryptCapture(image, key), 20_000, 'Le chiffrement de la photo a pris trop de temps. Réessayez.');
       const next: PhoneDraft = { id, kind: status.kind, expiresAt: status.expiresAt, revision: newCaptureKey(), encrypted, submitted: false, accepted: false };
-      setStep('Enregistrement de la photo sur ce téléphone…');
-      await saveDraft(next);
+      let saved = false;
+      // A failed restore can hide an earlier photo for this QR. Leave it intact.
+      if (storageReadable.current) {
+        setStep('Enregistrement de la photo sur ce téléphone…');
+        try {
+          await saveDraft(next);
+          saved = true;
+        } catch {
+          // The prepared ciphertext can still be sent from this tab.
+        }
+      }
       setPhoto(image);
       setDraft(next);
+      setDurable(saved);
+      setRestoreError('');
       setRetryFile(undefined);
       setSizeRejected(false);
     } catch (cause) {
@@ -174,58 +216,44 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
     if (!draft || !status || unavailable || locked.current) return;
     locked.current = true;
     setActionError('');
-    setStep('Préparation de l’envoi depuis ce téléphone…');
+    setStep('Envoi de la photo à l’ordinateur…');
     setUploadPercent(null);
-    let uploading = false;
+    setDraft({ ...draft, submitted: true });
     try {
-      // Save the intent before sending. A retry uses the exact same ciphertext.
-      await recordDelivery(draft, false);
-      if (!draft.submitted) setDraft({ ...draft, submitted: true });
-      setStep('Envoi de la photo à l’ordinateur…');
-      uploading = true;
+      // Send exactly what was previewed. The relay handles duplicate and conflicting submissions.
       await uploadPhoneCapture(id, token, draft.encrypted, (loaded, total) => {
         const percent = Math.min(100, Math.floor(100 * loaded / total));
         setUploadPercent(percent);
         if (percent === 100) setStep('Photo envoyée. Vérification de la réponse du relais…');
       });
-      uploading = false;
-      // The relay accepted these exact bytes. Persist its receipt before polling
-      // for the separate confirmation that the desktop committed its local copy.
-      setStep('Enregistrement du reçu sur ce téléphone…');
-      try {
-        await recordDelivery(draft, true);
-      } catch (error) {
-        setActionError('Le relais a reçu la photo. ' + storageMessage(error));
-      }
       setDraft({ ...draft, submitted: true, accepted: true });
-      refresh();
     } catch (cause) {
       const code = (cause as { status?: number } | null)?.status;
       if (code === 409) {
         setConflict(true);
-        setActionError('Une autre photo a déjà été envoyée avec ce QR code (HTTP 409). Votre photo est conservée sur ce téléphone.');
+        setActionError('Une autre photo a déjà été envoyée avec ce QR code (HTTP 409). Vous pouvez enregistrer celle-ci et ouvrir un nouveau QR code.');
       } else if (code && [401, 403, 404, 410].includes(code)) {
         setUnavailable(true);
         setActionError('Ce lien est indisponible (HTTP ' + code + '). Enregistrez la photo sur le téléphone puis scannez un nouveau QR code.');
       } else if (code === 413) {
         setSizeRejected(true);
-        setActionError('La photo dépasse la taille acceptée par le serveur (HTTP 413). Elle est conservée sur ce téléphone. Reprenez la photo ou choisissez une image plus petite.');
+        setActionError('La photo dépasse la taille acceptée par le serveur (HTTP 413). Reprenez la photo ou choisissez une image plus petite.');
       } else {
-        const detail = uploading && cause instanceof Error ? cause.message : storageMessage(cause);
-        setActionError(detail + ' Votre photo est conservée sur ce téléphone.');
+        setActionError(cause instanceof Error ? cause.message : 'L’envoi a été interrompu. Vous pouvez réessayer depuis cet onglet.');
       }
     } finally {
       locked.current = false;
       setStep('');
       setUploadPercent(null);
+      refresh();
     }
   }
 
   const kind = status?.kind || draft?.kind;
-  const occupied = Boolean(draft && !draft.submitted && status && status.state !== 'waiting');
+  const verifyUpload = status && status.state !== 'waiting' && !draft?.accepted;
   const canChoose = ready && status?.state === 'waiting' && (!draft?.submitted || sizeRejected) && !unavailable && !busy;
-  const canSend = !sizeRejected && !retryFile && draft && status && !draft.accepted && !unavailable && !occupied && !conflict && !busy;
-  const showReceipt = !received && !error && (draft?.accepted || (!draft && status?.state === 'uploaded'));
+  const canSend = !sizeRejected && !retryFile && draft && status && !draft.accepted && !unavailable && !conflict && !busy;
+  const showReceipt = !received && !error && (draft?.accepted || status?.state === 'uploaded');
 
   return (
     <>
@@ -234,16 +262,21 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
       </h1>
       {received ? (
         <div role="status" className="mt-5 flex items-start gap-3 rounded-lg bg-emerald-50 p-4 text-emerald-800">
-          <CheckCircle2 className="shrink-0" size={22} /><p>La photo est enregistrée sur l’ordinateur. Vous pouvez fermer cette page.</p>
+          <CheckCircle2 className="shrink-0" size={22} /><p>{!draft && restoreError
+            ? 'L’ordinateur a reçu une photo pour ce QR code. Le téléphone n’a pas pu relire sa copie pour la vérifier.'
+            : 'La photo est enregistrée sur l’ordinateur. Vous pouvez fermer cette page.'}</p>
         </div>
       ) : (
         <>
           {canChoose && !draft && <p className="mt-2 text-sm text-slate-600">Prenez la photo, puis vérifiez-la avant de l’envoyer à l’ordinateur.</p>}
           {preview && !retryFile && <img src={preview} alt="Aperçu de la photo prise" className="mt-5 max-h-[50dvh] w-full rounded-lg border border-slate-200 bg-slate-50 object-contain" />}
+          {draft && !durable && <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            La photo est disponible uniquement dans cet onglet. Gardez-le ouvert jusqu’à la confirmation sur l’ordinateur ou enregistrez une copie sur le téléphone.
+          </p>}
           <input ref={camera} type="file" accept="image/*" capture="environment" hidden aria-label="Prendre une photo" onChange={selectPhoto} />
           <input ref={gallery} type="file" accept="image/*" hidden aria-label="Choisir une image" onChange={selectPhoto} />
           <div className="mt-5 grid gap-2">
-            {canSend && <button className={primary} onClick={sendPhoto}>{draft.submitted ? 'Réessayer l’envoi' : 'Envoyer à l’ordinateur'}</button>}
+            {canSend && <button className={primary} onClick={sendPhoto}>{verifyUpload ? 'Vérifier cet envoi' : draft.submitted ? 'Réessayer l’envoi' : 'Envoyer à l’ordinateur'}</button>}
             {canChoose && <button className={draft ? secondary : primary} onClick={() => camera.current?.click()}><Camera size={18} />{draft ? 'Reprendre la photo' : 'Prendre une photo'}</button>}
             {canChoose && (!draft || sizeRejected || retryFile) && <button className={secondary} onClick={() => gallery.current?.click()}><ImagePlus size={18} />Choisir dans la galerie</button>}
           </div>
@@ -256,16 +289,15 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
             </div>}
           </div>}
           {showReceipt && <p role="status" className="mt-3 text-sm text-slate-700">Photo reçue par le relais. Gardez la fenêtre de capture ouverte sur l’ordinateur pour terminer l’enregistrement.</p>}
-          {occupied && <p className="mt-3 text-sm text-slate-700">Ce QR code a déjà servi pour une autre photo. Vous pouvez récupérer votre photo ici.</p>}
         </>
       )}
       {error && <div role="alert" className="mt-4 space-y-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
         <p>{error}</p>
-        {restoreError && window.crypto?.subtle && <button className="font-semibold underline" onClick={() => setRestoreCount(value => value + 1)}>Réessayer le stockage</button>}
+        {restoreError && !draft && !busy && window.crypto?.subtle && <button className="font-semibold underline" onClick={() => { setReady(false); setRestoreCount(value => value + 1); }}>Réessayer le stockage</button>}
         {retryFile && canChoose && <button className="font-semibold underline" onClick={() => void prepareSelected(retryFile)}>Réessayer la préparation</button>}
         {!restoreError && !actionError && networkError && !unavailable && !conflict && <button className="font-semibold underline" disabled={checking || busy} onClick={refresh}>Vérifier la connexion</button>}
       </div>}
-      {preview && !received && (error || unavailable || occupied || conflict) && <a className={secondary + ' mt-3 w-full'} href={preview} download="photo.jpg"><Download size={18} />Enregistrer la photo sur le téléphone</a>}
+      {preview && !received && (!durable || error || unavailable || conflict) && <a className={secondary + ' mt-3 w-full'} href={preview} download="photo.jpg"><Download size={18} />Enregistrer la photo sur le téléphone</a>}
     </>
   );
 }

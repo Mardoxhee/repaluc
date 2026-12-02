@@ -5,7 +5,7 @@ const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, filename);
-const { newCaptureKey, encryptCapture, decryptCapture } = require('../app/utils/phoneCapture.ts');
+const { newCaptureKey, encryptCapture, decryptCapture, matchesReceivedPhoto } = require('../app/utils/phoneCapture.ts');
 
 test('the desktop recovers the original image type and bytes only with the scanned key', async () => {
   const key = newCaptureKey();
@@ -30,4 +30,15 @@ test('rejects non-photo content, empty photos and oversized ciphertext', async (
   const text = await encryptCapture(new Blob(['example, not an image']), key);
   await assert.rejects(decryptCapture(text, key));
   await assert.rejects(decryptCapture(new Blob([new Uint8Array(8 * 1024 * 1024 + 29)]), key));
+});
+
+test('a restored draft can recognize the PC receipt only for the submitted ciphertext', async () => {
+  const { createHash } = require('node:crypto');
+  const key = newCaptureKey();
+  const image = new Blob([new Uint8Array([255, 216, 255, 224])]);
+  const sent = await encryptCapture(image, key);
+  const replacement = await encryptCapture(image, key);
+  const receipt = createHash('sha256').update(new Uint8Array(await sent.arrayBuffer())).digest('hex');
+  assert.equal(await matchesReceivedPhoto(sent, receipt), true);
+  assert.equal(await matchesReceivedPhoto(replacement, receipt), false);
 });

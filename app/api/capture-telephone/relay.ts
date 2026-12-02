@@ -226,15 +226,18 @@ export async function accessCapture(request: Request, id: string) {
   assertActive(meta.expiresAt);
   const blob = join(dir, 'photo');
   const connected = join(dir, 'phone-connected');
+  const phoneStatusRequest = phone && request.method === 'GET' && !file;
   async function status(terminal: string | undefined, uploaded: boolean) {
     const state = photoState(terminal, uploaded);
     let phoneConnected = !!(await optionalFile(connected));
-    if (!phoneConnected && phone && request.method === 'GET' && !file) {
+    if (!phoneConnected && phoneStatusRequest) {
       try { await writeFile(connected, '', { flag: 'wx', mode: 0o600 }); }
       catch (error) { if (!missing(error, 'EEXIST')) throw error; }
       phoneConnected = true;
     }
-    return Response.json({ kind: meta.kind, state, phoneConnected, expiresAt: meta.expiresAt }, { headers });
+    // The handset can match the desktop receipt to the ciphertext of its own draft after a reload.
+    const receivedDigest = phoneStatusRequest && state === 'received' ? terminal : undefined;
+    return Response.json({ kind: meta.kind, state, phoneConnected, expiresAt: meta.expiresAt, receivedDigest }, { headers });
   }
 
   if (request.method === 'DELETE') {

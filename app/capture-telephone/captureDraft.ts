@@ -14,7 +14,7 @@ export type PhoneDraft = {
 const STORE = 'photos';
 const RECOVERY_WINDOW = 24 * 60 * 60 * 1000;
 
-const storageTimeout = 'Le stockage du téléphone ne répond pas. Fermez les autres onglets de capture, puis réessayez.';
+const storageTimeout = 'Le stockage du téléphone ne répond pas.';
 
 function openDrafts(): Promise<IDBDatabase> {
   let abandoned = false;
@@ -73,8 +73,7 @@ export function storageMessage(error: unknown): string {
     : 'Le stockage local est indisponible. Autorisez le stockage sur ce téléphone puis réessayez.';
 }
 
-// Only the small delivery receipt changes during upload. Keep the ciphertext at
-// its original v1 key so a retry never needs to rewrite the image on the phone.
+// Older versions stored a local delivery receipt alongside the encrypted photo.
 const receiptKey = (id: string) => ['envoi', id];
 
 export function readDraft(id: string): Promise<PhoneDraft | undefined> {
@@ -92,27 +91,9 @@ export function readDraft(id: string): Promise<PhoneDraft | undefined> {
 
 export function saveDraft(draft: PhoneDraft) {
   return withDrafts(store => {
-    store.delete(receiptKey(draft.id));
     store.put(draft);
+    store.delete(receiptKey(draft.id));
     return () => undefined;
-  });
-}
-
-export function recordDelivery(draft: PhoneDraft, accepted: boolean) {
-  return withDrafts(store => {
-    const source = store.get(draft.id);
-    const previous = store.get(receiptKey(draft.id));
-    let changed = false;
-    previous.onsuccess = () => {
-      if (!source.result || source.result.revision !== draft.revision) { changed = true; return; }
-      store.put({
-        id: receiptKey(draft.id), revision: draft.revision, expiresAt: draft.expiresAt,
-        accepted: accepted || (previous.result?.revision === draft.revision && Boolean(previous.result?.accepted)),
-      });
-    };
-    return () => {
-      if (changed) throw new Error('La photo locale a changé dans un autre onglet. Rouvrez le lien avant de continuer.');
-    };
   });
 }
 

@@ -4,6 +4,7 @@ export type CaptureStatus = {
   kind: CaptureKind;
   state: 'waiting' | 'uploaded' | 'received';
   phoneConnected?: boolean;
+  receivedDigest?: string;
   expiresAt: number;
 };
 
@@ -48,7 +49,7 @@ export function uploadPhoneCapture(
       clearTimeout(timeout);
       timeout = setTimeout(() => {
         reject(new Error(loaded >= encrypted.size
-          ? 'Le relais n’a pas confirmé la réception. Vous pouvez réessayer avec la photo conservée.'
+          ? 'Le relais n’a pas confirmé la réception. Vous pouvez réessayer avec la même photo.'
           : 'L’envoi est interrompu depuis une minute. Vérifiez la connexion puis réessayez.'));
         request.abort();
       }, 60_000);
@@ -91,6 +92,13 @@ export function uploadPhoneCapture(
 export function newCaptureKey(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// The desktop acknowledgment contains the SHA-256 digest of the encrypted file.
+export async function matchesReceivedPhoto(encrypted: Blob, expectedDigest: string): Promise<boolean> {
+  const bytes = await crypto.subtle.digest('SHA-256', await encrypted.arrayBuffer());
+  const hex = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  return hex === expectedDigest;
 }
 
 function importCaptureKey(key: string) {

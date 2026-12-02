@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { mkdtemp, readFile, readdir, rm, stat } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { createHash } = require('node:crypto');
 const ts = require('typescript');
 
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -128,6 +129,25 @@ test('un seul transfert concurrent gagne, un retry est idempotent même après c
   assert.equal((await (await access(id, phoneToken)).json()).state, 'received');
   assert.equal((await access(id, desktopToken, 'GET', { file: true })).status, 410);
   assert.deepEqual((await readdir(join(dir, id))).sort(), ['meta', 'phone-connected', 'terminal']);
+});
+
+test('seul le téléphone peut lire l’empreinte de la photo confirmée par le PC', async t => {
+  await fixture(t);
+  const { id, phoneToken, desktopToken } = await session();
+  const phoneStatus = async () => (await access(id, phoneToken)).json();
+  const expected = createHash('sha256').update(small).digest('hex');
+  assert.equal((await phoneStatus()).receivedDigest, undefined);
+  assert.equal((await access(id, phoneToken, 'PUT', { body: small })).status, 200);
+  assert.equal((await phoneStatus()).receivedDigest, undefined);
+  assert.equal((await (await access(id, desktopToken, 'PATCH')).json()).receivedDigest, undefined);
+  assert.equal((await phoneStatus()).receivedDigest, expected);
+  assert.equal((await (await access(id, desktopToken)).json()).receivedDigest, undefined);
+  assert.equal((await (await access(id, phoneToken, 'PUT', { body: small })).json()).receivedDigest, undefined);
+  const cancelled = await session();
+  await access(cancelled.id, cancelled.desktopToken, 'DELETE');
+  const response = await access(cancelled.id, cancelled.phoneToken);
+  assert.equal(response.status, 410);
+  assert.equal((await response.json()).receivedDigest, undefined);
 });
 
 test('annulation, expiration et bornes du transfert sont appliquées par le serveur', async t => {
