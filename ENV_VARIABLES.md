@@ -121,4 +121,10 @@ Depuis la fiche victime, l’agent peut afficher un QR code pour la photo de la 
 
 Le serveur Next.js doit servir `/api/capture-telephone` et ses sous-routes et pouvoir vérifier la session du PC auprès de `NEXT_PUBLIC_API_BASE_URL`. La photo transite chiffrée par ce relais. Le lien expire après 15 minutes. Le relais admet jusqu’à 12 créations par jeton et 64 au total par fenêtre de 15 minutes. Le PC confirme la réception après l’écriture dans sa file IndexedDB. L’agent envoie ensuite la photo au dossier sur le serveur métier depuis **Réglages → Synchronisation**.
 
-`CAPTURE_RELAY_DIR` désigne un répertoire privé accessible en écriture au processus Node (mode 0700). Par défaut, le relais utilise `repaluc-captures-v1` dans le répertoire temporaire du système. Si plusieurs instances Next servent le site, elles doivent partager ce répertoire sur un volume POSIX prenant en charge les liens durs atomiques, sous le même utilisateur système. Le proxy HTTP doit accepter un corps de requête de 8 Mio + 28 octets sur cette route.
+`CAPTURE_RELAY_DIR` désigne un répertoire privé accessible en écriture au processus Node (mode 0700). Par défaut, le relais utilise `repaluc-captures-v1` dans le répertoire temporaire du système. Si plusieurs instances Next servent le site, elles doivent partager ce répertoire sur un volume POSIX prenant en charge les liens durs atomiques, sous le même utilisateur système.
+
+### Refus HTTP 413 pendant le transfert
+
+Le téléphone envoie la photo chiffrée à `PUT /api/capture-telephone/{id}` sur le site frontend. Le relais accepte jusqu’à **8 388 636 octets** par requête (8 Mio de photo et 28 octets de chiffrement). Pour accepter toute cette plage, configurez la limite du corps de requête sur ce chemin à chaque intermédiaire HTTP. Si le réglage accepte uniquement des Mio entiers, utilisez **9 Mio**.
+
+En cas de 413 en préproduction, relevez l’heure du test et vérifiez dans les journaux du proxy ou de la passerelle si le PUT a été transmis à Next.js. Si le frontal a rejeté la requête, ajustez sa limite sur ce chemin. Si la réponse vient du relais Next.js, comparez la taille du corps au plafond ci-dessus et vérifiez la version déployée.

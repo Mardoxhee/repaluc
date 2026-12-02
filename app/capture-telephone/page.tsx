@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Camera, CheckCircle2, Download, ImagePlus, LoaderCircle } from 'lucide-react';
-import { uploadPhoneCapture, decryptCapture, encryptCapture, matchesReceivedPhoto, newCaptureKey, readCaptureStatus, type CaptureStatus } from '@/app/utils/phoneCapture';
-import { readDraft, removeDraft, saveDraft, storageMessage, type PhoneDraft } from './captureDraft';
+import { decryptCapture, encryptCapture, matchesReceivedPhoto, newCaptureKey, readCaptureStatus, type CaptureStatus } from '@/app/utils/phoneCapture';
+import { readDraft, removeDraft, saveDraft, saveOrReuseUploadVariant, storageMessage, type PhoneDraft } from './captureDraft';
 import { preparePhoto } from './preparePhoto';
+import { sendPhotoWithSizeRecovery } from './sendPhoto';
 import { withDeviceDeadline } from './deviceDeadline';
 
 type Invitation = { id: string; token: string; key: string };
@@ -27,6 +28,7 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
   const [status, setStatus] = useState<CaptureStatus | null>(null);
   const [draft, setDraft] = useState<PhoneDraft>();
   const [durable, setDurable] = useState(false);
+  const [variantInMemory, setVariantInMemory] = useState(false);
   const [photo, setPhoto] = useState<Blob>();
   const [preview, setPreview] = useState('');
   const [actionError, setActionError] = useState('');
@@ -141,7 +143,11 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
     if (!receivedDigest || !draft || draft.accepted) return;
     let active = true;
     // A reload or a lost PUT response can leave a perfectly good draft without a local receipt.
-    void withDeviceDeadline(matchesReceivedPhoto(draft.encrypted, receivedDigest), 15_000, 'Vérification interrompue.')
+    const originalMatches = () => matchesReceivedPhoto(draft.encrypted, receivedDigest);
+    const check = draft.uploadVariant
+      ? matchesReceivedPhoto(draft.uploadVariant, receivedDigest).then(matches => matches || originalMatches())
+      : originalMatches();
+    void withDeviceDeadline(check, 15_000, 'Vérification interrompue.')
       .then(matches => {
         if (!active) return;
         if (matches) {
@@ -201,6 +207,7 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
       setPhoto(image);
       setDraft(next);
       setDurable(saved);
+      setVariantInMemory(false);
       setRestoreError('');
       setRetryFile(undefined);
       setSizeRejected(false);
@@ -213,20 +220,45 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
   }
 
   async function sendPhoto() {
-    if (!draft || !status || unavailable || locked.current) return;
+    if (!draft || !photo || !status || unavailable || locked.current) return;
     locked.current = true;
     setActionError('');
+    setSizeRejected(false);
     setStep('Envoi de la photo à l’ordinateur…');
     setUploadPercent(null);
-    setDraft({ ...draft, submitted: true });
+    let outgoing = { ...draft, submitted: true };
+    let canSaveVariant = durable && !variantInMemory;
+    setDraft(outgoing);
     try {
-      // Send exactly what was previewed. The relay handles duplicate and conflicting submissions.
-      await uploadPhoneCapture(id, token, draft.encrypted, (loaded, total) => {
-        const percent = Math.min(100, Math.floor(100 * loaded / total));
-        setUploadPercent(percent);
-        if (percent === 100) setStep('Photo envoyée. Vérification de la réponse du relais…');
+      const result = await sendPhotoWithSizeRecovery(id, token, outgoing.uploadVariant ?? outgoing.encrypted, (loaded, total) => {
+        setUploadPercent(Math.min(100, Math.floor(100 * loaded / total)));
+        setStep(loaded === total ? 'Photo envoyée. Vérification de la réponse du relais…' : 'Envoi de la photo à l’ordinateur…');
+      }, async limit => {
+        setUploadPercent(null);
+        setStep('Le serveur demande un fichier plus petit. Réduction de la même photo…');
+        let image: Blob;
+        try {
+          image = await preparePhoto(photo, limit);
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : 'Impossible de préparer une copie plus petite.';
+          const sentKiB = Math.ceil((outgoing.uploadVariant ?? outgoing.encrypted).size / 1024);
+          throw Object.assign(new Error('Le serveur a refusé la photo de ' + sentKiB + ' Kio (HTTP 413). ' + reason), { status: 413 });
+        }
+        let variant = await withDeviceDeadline(encryptCapture(image, key), 20_000, 'Le chiffrement de la copie réduite a pris trop de temps.');
+        if (canSaveVariant) {
+          try {
+            variant = await saveOrReuseUploadVariant(outgoing, variant, limit);
+          } catch {
+            canSaveVariant = false;
+            setVariantInMemory(true);
+          }
+        }
+        outgoing = { ...outgoing, uploadVariant: variant };
+        setDraft(outgoing);
+        return variant;
       });
-      setDraft({ ...draft, submitted: true, accepted: true });
+      if (result === 'accepted') setDraft({ ...outgoing, accepted: true });
+      else setStatus(result);
     } catch (cause) {
       const code = (cause as { status?: number } | null)?.status;
       if (code === 409) {
@@ -237,7 +269,8 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
         setActionError('Ce lien est indisponible (HTTP ' + code + '). Enregistrez la photo sur le téléphone puis scannez un nouveau QR code.');
       } else if (code === 413) {
         setSizeRejected(true);
-        setActionError('La photo dépasse la taille acceptée par le serveur (HTTP 413). Reprenez la photo ou choisissez une image plus petite.');
+        const detail = cause instanceof Error ? cause.message : 'La photo dépasse la limite du serveur (HTTP 413).';
+        setActionError(detail + ' Vous pouvez enregistrer la photo affichée et réessayer après ajustement de la limite du serveur.');
       } else {
         setActionError(cause instanceof Error ? cause.message : 'L’envoi a été interrompu. Vous pouvez réessayer depuis cet onglet.');
       }
@@ -252,8 +285,8 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
   const kind = status?.kind || draft?.kind;
   const verifyUpload = status && status.state !== 'waiting' && !draft?.accepted;
   const canChoose = ready && status?.state === 'waiting' && (!draft?.submitted || sizeRejected) && !unavailable && !busy;
-  const canSend = !sizeRejected && !retryFile && draft && status && !draft.accepted && !unavailable && !conflict && !busy;
-  const showReceipt = !received && !error && (draft?.accepted || status?.state === 'uploaded');
+  const canSend = !retryFile && draft && status && !draft.accepted && !unavailable && !conflict && !busy;
+  const showReceipt = !busy && !received && !error && (draft?.accepted || status?.state === 'uploaded');
 
   return (
     <>
@@ -273,6 +306,7 @@ function CaptureForm({ invitation }: { invitation: Invitation }) {
           {draft && !durable && <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
             La photo est disponible uniquement dans cet onglet. Gardez-le ouvert jusqu’à la confirmation sur l’ordinateur ou enregistrez une copie sur le téléphone.
           </p>}
+          {durable && variantInMemory && <p role="status" className="mt-3 text-sm text-amber-800">La copie réduite est dans cet onglet. Gardez-le ouvert jusqu’à la confirmation de l’ordinateur.</p>}
           <input ref={camera} type="file" accept="image/*" capture="environment" hidden aria-label="Prendre une photo" onChange={selectPhoto} />
           <input ref={gallery} type="file" accept="image/*" hidden aria-label="Choisir une image" onChange={selectPhoto} />
           <div className="mt-5 grid gap-2">

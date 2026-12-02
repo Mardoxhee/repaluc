@@ -77,3 +77,43 @@ test('reports the HTTP size limit even for an HTML proxy error, and rejects unex
   latestRequest().respond(200, {});
   await assert.rejects(retry, /réponse inattendue/);
 });
+
+const transport = require('../app/utils/phoneCapture.ts');
+const { sendPhotoWithSizeRecovery } = require('../app/capture-telephone/sendPhoto.ts');
+const sizeError = () => Object.assign(new Error('too large'), { status: 413 });
+
+test('a size rejection while waiting automatically retries the same selection with a measured smaller body', async t => {
+  const initial = new Blob([new Uint8Array(512)]);
+  const smaller = new Blob([new Uint8Array(240)]);
+  const attempts = [];
+  t.mock.method(transport, 'readCaptureStatus', async () => ({ state: 'waiting' }));
+  t.mock.method(transport, 'uploadPhoneCapture', async (_id, _token, body) => {
+    attempts.push(body);
+    if (body === initial) throw sizeError();
+  });
+  const result = await sendPhotoWithSizeRecovery('id', 'phone', initial, () => {}, async limit => {
+    assert.equal(limit, 256);
+    return smaller;
+  });
+  assert.equal(result, 'accepted');
+  assert.deepEqual(attempts, [initial, smaller]);
+});
+
+test('an ambiguous upload or an already occupied relay never changes the ciphertext', async t => {
+  const upload = t.mock.method(transport, 'uploadPhoneCapture', async () => { throw new Error('response lost'); });
+  const check = t.mock.method(transport, 'readCaptureStatus', async () => ({ state: 'uploaded' }));
+  const send = () => sendPhotoWithSizeRecovery('id', 'phone', photo, () => {}, () => assert.fail('must not recompress'));
+  await assert.rejects(send(), /response lost/);
+  assert.equal(check.mock.callCount(), 0);
+  upload.mock.mockImplementation(async () => { throw sizeError(); });
+  assert.deepEqual(await send(), { state: 'uploaded' });
+});
+
+test('a persistently rejecting proxy cannot trigger an endless series of lossy retries', async t => {
+  const source = new Blob([new Uint8Array(8192)]);
+  const put = t.mock.method(transport, 'uploadPhoneCapture', async () => { throw sizeError(); });
+  t.mock.method(transport, 'readCaptureStatus', async () => ({ state: 'waiting' }));
+  await assert.rejects(sendPhotoWithSizeRecovery('id', 'phone', source, () => {}, async limit => source.slice(0, limit)),
+    error => error.status === 413);
+  assert.equal(put.mock.callCount(), 5);
+});
