@@ -29,6 +29,12 @@ const onlyOkResponses = {
  */
 const apiPath = new URL(process.env.NEXT_PUBLIC_API_BASE_URL || '/', 'http://localhost').pathname.replace(/\/$/, '');
 const runtimeCaching: RuntimeCaching[] = [
+  // Le statut et la photo sont propres à chaque transfert. Seules les lectures
+  // entrent dans les règles de cache ci-dessous, les écritures vont déjà au réseau.
+  {
+    matcher: ({ url, sameOrigin }) => sameOrigin && /^\/api\/capture-telephone(?:\/|$)/.test(url.pathname),
+    handler: new NetworkOnly(),
+  },
   // Ces lectures vérifient le programme de la victime et la signature avant de valider un envoi.
   {
     matcher: ({ request, url }) =>

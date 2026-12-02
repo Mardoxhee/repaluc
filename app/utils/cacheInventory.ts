@@ -1,5 +1,7 @@
 "use client";
 
+import { PHONE_CAPTURE_RECEIPTS } from './victimMediaStore';
+
 export type CacheTableInfo = {
   dbName: string;
   dbLabel: string;
@@ -109,7 +111,7 @@ export const getCacheInventory = async (): Promise<CacheTableInfo[]> => {
 
     try {
       db = await openExistingDB(dbName);
-      const storeNames = Array.from(db.objectStoreNames);
+      const storeNames = Array.from(db.objectStoreNames).filter(name => name !== PHONE_CAPTURE_RECEIPTS);
 
       for (const tableName of storeNames) {
         try {

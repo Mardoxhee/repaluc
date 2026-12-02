@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, DollarSign, FileText, User, MapPin, Calendar, Shield, Check, UserCircle, FolderOpen, Loader2, RefreshCw, X, Eye, Download } from 'lucide-react';
+import { Camera, DollarSign, FileText, User, MapPin, Calendar, Shield, Check, UserCircle, FolderOpen, Loader2, RefreshCw, X, Eye, Download, Smartphone } from 'lucide-react';
 import Swal from 'sweetalert2';
+import dynamic from 'next/dynamic';
 import { isOnline } from '@/app/utils/victimsCache';
 import { savePendingVictimPhoto, getLatestVictimPhoto } from '@/app/utils/victimPhotosCache';
 import { authenticatedFetch } from '@/app/utils/authFetch';
 import { campDetailsFromVariables } from '@/app/utils/campDetails';
 import { getVictimBirthInfo } from '../utils/victimBirthInfo';
+import { readImageDataUrl } from '@/app/utils/saveReceivedPhoneCapture';
+
+const PhoneCaptureDialog = dynamic(() => import('@/app/components/PhoneCaptureDialog'), { ssr: false });
 
 interface InfosVictimProps {
     victim: {
@@ -159,7 +163,11 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-    const [localPhotoPreview, setLocalPhotoPreview] = useState<string | null>(null);
+    const [localPhotoPreview, setLocalPhotoPreview] = useState<{ url: string; pending: boolean } | null>(null);
+    const [showPhoneCapture, setShowPhoneCapture] = useState(false);
+    const [photoRevision, setPhotoRevision] = useState(0);
+    const refreshPhonePhoto = useCallback(() => setPhotoRevision(revision => revision + 1), []);
+    const closePhoneCapture = useCallback(() => setShowPhoneCapture(false), []);
     const [savingPhoto, setSavingPhoto] = useState(false);
     const [remoteResolvedSrc, setRemoteResolvedSrc] = useState<string | null>(null);
     const [isResolvingRemote, setIsResolvingRemote] = useState(false);
@@ -208,9 +216,10 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
 
     const photoIsDirectUrl = !!photo && (photo.startsWith('data:') || (photo.startsWith('http') && !isMinioResolverUrl(photo)));
     const displayedPhoto =
+        (localPhotoPreview?.pending ? localPhotoPreview.url : null) ||
         (photoIsDirectUrl ? photo : null) ||
         remoteResolvedSrc ||
-        localPhotoPreview ||
+        localPhotoPreview?.url ||
         avatar;
 
     const downloadBlob = async (blob: Blob, filename: string) => {
@@ -361,8 +370,8 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
         const loadLocalPhoto = async () => {
             try {
                 const latest = await getLatestVictimPhoto(id);
-                if (!cancelled && latest?.photoDataUrl) {
-                    setLocalPhotoPreview(latest.photoDataUrl);
+                if (!cancelled) {
+                    setLocalPhotoPreview(latest?.photoDataUrl ? { url: latest.photoDataUrl, pending: !latest.synced } : null);
                 }
             } catch {
                 // ignore
@@ -373,7 +382,7 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
         return () => {
             cancelled = true;
         };
-    }, [id]);
+    }, [id, photoRevision]);
 
     const takePhotoFromVideo = useCallback(async () => {
         const video = videoRef.current;
@@ -443,8 +452,8 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
     const persistPhoto = useCallback(async (dataUrl: string) => {
         setSavingPhoto(true);
         try {
-            setLocalPhotoPreview(dataUrl);
             await savePendingVictimPhoto(id, dataUrl);
+            setLocalPhotoPreview({ url: dataUrl, pending: true });
 
             await Swal.fire({
                 icon: 'success',
@@ -484,14 +493,7 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
         if (!file) return;
 
         try {
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onerror = () => reject(new Error('Impossible de lire le fichier'));
-                reader.onload = () => resolve(String(reader.result));
-                reader.readAsDataURL(file);
-            });
-
-            await persistPhoto(dataUrl);
+            await persistPhoto(await readImageDataUrl(file));
         } catch (err: any) {
             await Swal.fire({
                 icon: 'error',
@@ -585,6 +587,15 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
                                 Charger photo
                             </button>
 
+                            <button
+                                type="button"
+                                onClick={() => setShowPhoneCapture(true)}
+                                disabled={savingPhoto}
+                                className="px-3 py-2 text-xs rounded border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-50 inline-flex items-center gap-2"
+                            >
+                                <Smartphone size={14} aria-hidden="true" />
+                                Prendre la photo avec mon téléphone
+                            </button>
 
                             {displayedPhoto && onDeletePhoto && (
                                 <button
@@ -621,6 +632,10 @@ const InfosVictim: React.FC<InfosVictimProps> = ({ victim, onDeletePhoto }) => {
                             onChange={handlePhotoSelected}
                         />
                     </div>
+
+                    {showPhoneCapture && (
+                        <PhoneCaptureDialog key={id} victimId={id} kind="portrait" onSaved={refreshPhonePhoto} onClose={closePhoneCapture} />
+                    )}
 
                     {showCamera && (
                         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">

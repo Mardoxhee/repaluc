@@ -1,9 +1,9 @@
 'use client';
 
+import { addPendingVictimMedia, openVictimMediaDB } from './victimMediaStore';
+
 const DB_NAME = 'VictimDocsDB';
-const DB_VERSION = 3;
 const STORE_NAME = 'pendingVictimDocs';
-const SYNCED_VICTIM_INDEX = 'syncedVictimId';
 
 export interface PendingVictimDoc {
   id?: number;
@@ -14,6 +14,7 @@ export interface PendingVictimDoc {
   mimeType: string;
   fileData: Blob;
   createdAt: number;
+  capturedBy?: string;
   synced: boolean;
   syncedAt?: number;
   remoteLien?: string;
@@ -33,28 +34,7 @@ export interface PendingVictimMediaSummaryResult {
   syncedRecords: number;
 }
 
-const openDB = (): Promise<IDBDatabase> => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-
-    request.onupgradeneeded = (event) => {
-      const db = (event.target as IDBOpenDBRequest).result;
-      let store: IDBObjectStore;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        store = db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
-      } else {
-        store = request.transaction!.objectStore(STORE_NAME);
-      }
-
-      if (store.indexNames.contains(SYNCED_VICTIM_INDEX)) {
-        store.deleteIndex(SYNCED_VICTIM_INDEX);
-      }
-    };
-  });
-};
+const openDB = () => openVictimMediaDB(DB_NAME, STORE_NAME);
 
 export const deletePendingVictimDocById = async (id: number): Promise<void> => {
   const db = await openDB();
@@ -74,14 +54,14 @@ export const savePendingVictimDoc = async (params: {
   label: string;
   file: File;
   category?: PendingVictimDoc['category'];
+  transferId?: string;
+  capturedBy?: string;
 }): Promise<number> => {
   const db = await openDB();
-  const tx = db.transaction([STORE_NAME], 'readwrite');
-  const store = tx.objectStore(STORE_NAME);
-
   const entry: PendingVictimDoc = {
     victimId: params.victimId,
     label: params.label,
+    ...(params.capturedBy && { capturedBy: params.capturedBy }),
     category: params.category || 'document',
     fileName: params.file.name,
     mimeType: params.file.type || 'application/octet-stream',
@@ -90,12 +70,7 @@ export const savePendingVictimDoc = async (params: {
     synced: false,
   };
 
-  const request = store.put(entry);
-
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result as number);
-    request.onerror = () => reject(request.error);
-  });
+  return addPendingVictimMedia(db, STORE_NAME, entry, params.transferId);
 };
 
 export const getAllPendingVictimDocs = async (): Promise<PendingVictimDoc[]> => {

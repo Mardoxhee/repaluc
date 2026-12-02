@@ -114,3 +114,11 @@ const logoutUrl = process.env.NEXT_PUBLIC_LOGOUT_URL || 'http://10.140.0.106:420
 
 **Créé le** : 2025-11-04  
 **Dernière mise à jour** : 2025-11-04
+
+## Capture par téléphone
+
+Depuis la fiche victime, l’agent peut afficher un QR code pour la photo de la victime ou pour sa pièce d’identité. Le téléphone ouvre la page publique `/capture-telephone`. Les deux appareils doivent pouvoir joindre la même application en HTTPS. Ils peuvent utiliser des réseaux différents.
+
+Le serveur Next.js doit servir `/api/capture-telephone` et ses sous-routes et pouvoir vérifier la session du PC auprès de `NEXT_PUBLIC_API_BASE_URL`. La photo transite chiffrée par ce relais. Le lien expire après 15 minutes. Le relais admet jusqu’à 12 créations par jeton et 64 au total par fenêtre de 15 minutes. Le PC confirme la réception après l’écriture dans sa file IndexedDB. L’agent envoie ensuite la photo au dossier sur le serveur métier depuis **Réglages → Synchronisation**.
+
+`CAPTURE_RELAY_DIR` désigne un répertoire privé accessible en écriture au processus Node (mode 0700). Par défaut, le relais utilise `repaluc-captures-v1` dans le répertoire temporaire du système. Si plusieurs instances Next servent le site, elles doivent partager ce répertoire sur un volume POSIX prenant en charge les liens durs atomiques, sous le même utilisateur système. Le proxy HTTP doit accepter un corps de requête de 8 Mio + 28 octets sur cette route.

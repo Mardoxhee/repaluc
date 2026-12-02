@@ -53,7 +53,7 @@ const syncPhoto = async (item: PendingVictimPhoto): Promise<void> => {
   if (!response.ok) throw await readSyncHttpError(response, 'Association de la photo à la victime');
 
   await markVictimPhotoSynced(item.id, reference);
-  const agentName = getConnectedAgentFullName();
+  const agentName = item.capturedBy || getConnectedAgentFullName();
   if (agentName) {
     // L’association de la photo est déjà confirmée, même si le suivi de l’agent échoue.
     await patchVictimAgentReparation(item.victimId, agentName).catch(() => false);

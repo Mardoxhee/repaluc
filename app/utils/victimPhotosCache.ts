@@ -1,15 +1,16 @@
 'use client';
 
+import { addPendingVictimMedia, openVictimMediaDB } from './victimMediaStore';
+
 const DB_NAME = 'VictimPhotosDB';
-const DB_VERSION = 3;
 const STORE_NAME = 'pendingVictimPhotos';
-const SYNCED_VICTIM_INDEX = 'syncedVictimId';
 
 export interface PendingVictimPhoto {
   id?: number;
   victimId: number;
   photoDataUrl: string;
   createdAt: number;
+  capturedBy?: string;
   synced: boolean;
   syncedAt?: number;
   remoteUrl?: string;
@@ -29,47 +30,21 @@ export interface PendingVictimMediaSummaryResult {
   syncedRecords: number;
 }
 
-const openDB = (): Promise<IDBDatabase> => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+const openDB = () => openVictimMediaDB(DB_NAME, STORE_NAME);
 
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-
-    request.onupgradeneeded = (event) => {
-      const db = (event.target as IDBOpenDBRequest).result;
-      let store: IDBObjectStore;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        store = db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
-      } else {
-        store = request.transaction!.objectStore(STORE_NAME);
-      }
-
-      if (store.indexNames.contains(SYNCED_VICTIM_INDEX)) {
-        store.deleteIndex(SYNCED_VICTIM_INDEX);
-      }
-    };
-  });
-};
-
-export const savePendingVictimPhoto = async (victimId: number, photoDataUrl: string): Promise<number> => {
+export const savePendingVictimPhoto = async (
+  victimId: number, photoDataUrl: string, capture?: { transferId: string; capturedBy?: string },
+): Promise<number> => {
   const db = await openDB();
-  const tx = db.transaction([STORE_NAME], 'readwrite');
-  const store = tx.objectStore(STORE_NAME);
-
   const entry: PendingVictimPhoto = {
     victimId,
     photoDataUrl,
+    ...(capture?.capturedBy && { capturedBy: capture.capturedBy }),
     createdAt: Date.now(),
     synced: false,
   };
 
-  const request = store.put(entry);
-
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve(request.result as number);
-    tx.onabort = () => reject(tx.error ?? new Error('Enregistrement local de la photo interrompu.'));
-  });
+  return addPendingVictimMedia(db, STORE_NAME, entry, capture?.transferId);
 };
 
 export const getAllPendingVictimPhotos = async (): Promise<PendingVictimPhoto[]> => {

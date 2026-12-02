@@ -123,3 +123,23 @@ test('a refused file keeps its local image and reports the upload validation bef
   assert.equal(queue[0].remoteUrl, undefined);
   assert.equal(queue[0].synced, false);
 });
+
+test('a photo received from a phone keeps the name of the agent who collected it', async t => {
+  const queue = [{ id: 12, victimId: 42, synced: false, remoteUrl: 'image.jpg', capturedBy: 'Agent de collecte' }];
+  setupQueue(t, queue);
+  const user = require('../app/utils/currentUser.ts');
+  t.mock.method(user, 'getConnectedAgentFullName', () => 'Agent de synchronisation');
+  const updates = [];
+  t.mock.method(auth, 'authenticatedFetch', async (url, init) => {
+    assert.equal(url, 'https://api.test/victime/42');
+    if (init.method === 'GET') return Response.json({ variablesSpecifiques: { CAMP: 'Site' } });
+    updates.push(JSON.parse(init.body));
+    return new Response(null, { status: 204 });
+  });
+
+  assert.deepEqual(await syncPendingVictimPhotosForVictim(42), { synced: 1, failed: 0, skipped: 0 });
+  assert.deepEqual(updates, [
+    { photo: 'image.jpg' },
+    { variablesSpecifiques: { CAMP: 'Site', agentReparation: 'Agent de collecte' } },
+  ]);
+});

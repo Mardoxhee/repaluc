@@ -1,9 +1,11 @@
 import VictimProgression from './VictimProgression';
 import React, { useState, useContext, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Info,
   FileText,
   Camera,
+  Smartphone,
   Plus,
   Check,
   X,
@@ -39,6 +41,8 @@ import { authenticatedFetch } from '@/app/utils/authFetch';
 import { getVictimFileUrl, listVictimDocuments } from '@/app/utils/victimDocumentApi';
 import { getPendingCampDetails, savePendingVictimUpdate } from '@/app/utils/victimUpdatesCache';
 import { campDetailsFromVariables, fetchVictimCampVariables } from '@/app/utils/campDetails';
+
+const PhoneCaptureDialog = dynamic(() => import('@/app/components/PhoneCaptureDialog'), { ssr: false });
 
 const downloadBlob = async (blob: Blob, filename: string) => {
   const url = URL.createObjectURL(blob);
@@ -197,6 +201,14 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
   const [editFileLabel, setEditFileLabel] = useState('');
   const [editFileName, setEditFileName] = useState('');
   const [addFileMode, setAddFileMode] = useState(false);
+  const [showPhoneCapture, setShowPhoneCapture] = useState(false);
+  const [docsRevision, setDocsRevision] = useState(0);
+  const closePhoneCapture = React.useCallback(() => setShowPhoneCapture(false), []);
+  const onPhoneDocumentSaved = React.useCallback(() => {
+    setDocsRevision(revision => revision + 1);
+    setAddFileMode(false);
+    setNewFileFile(null);
+  }, []);
   const [docLabelPreset, setDocLabelPreset] = useState<'piece_identite' | 'autre'>('piece_identite');
   const [newFileLabel, setNewFileLabel] = useState('');
   const [newFileName, setNewFileName] = useState('');
@@ -386,16 +398,6 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
         confirmButtonColor: '#901c67',
       });
     }
-  };
-
-  const refreshPendingDocs = async (victimId: number) => {
-    const pending = await getPendingDocsForVictim(victimId);
-    setPendingDocs(
-      pending
-        .filter((d) => !d.synced)
-        .map((d) => ({ id: d.id || 0, label: d.label, name: d.fileName, isPending: true as const }))
-        .filter((d) => d.id)
-    );
   };
 
   const handleDeletePendingDoc = async (doc: { id: number; label: string; name: string }) => {
@@ -674,8 +676,11 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
 
     const loadPending = async () => {
       try {
+        const docs = await getPendingDocsForVictim(currentVictim.id);
         if (cancelled) return;
-        await refreshPendingDocs(currentVictim.id);
+        setPendingDocs(docs.flatMap(doc => doc.id && !doc.synced
+          ? [{ id: doc.id, label: doc.label, name: doc.fileName, isPending: true as const }]
+          : []));
       } catch {
         if (!cancelled) setPendingDocs([]);
       }
@@ -685,7 +690,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
     return () => {
       cancelled = true;
     };
-  }, [currentVictim?.id, tab]);
+  }, [currentVictim?.id, tab, docsRevision]);
 
   // Fonction pour ouvrir un fichier
   const handleOpenFile = async (file: { id: number; label: string; name?: string; lien?: string; isPending?: boolean }) => {
@@ -1116,7 +1121,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
 
               {addFileMode ? (
                 <form
-                  className="flex items-center gap-2 p-3 !bg-gray-50 rounded-lg !border !border-gray-200"
+                  className="flex flex-wrap items-center gap-2 p-3 !bg-gray-50 rounded-lg !border !border-gray-200"
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!newFileLabel || !newFileFile || !currentVictim.id) return;
@@ -1199,7 +1204,7 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
                       <div className="text-xs !text-gray-500">Label: Pièce d'identité</div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 flex-1">
                     <button
                       type="button"
                       className="px-3 py-1 !bg-purple-600 !text-white text-sm rounded hover:!bg-purple-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1213,6 +1218,17 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
                       <Camera size={14} className="inline-block mr-1" />
                       Capturer
                     </button>
+                    {docLabelPreset === 'piece_identite' && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 px-3 py-1 !border !border-gray-300 !bg-white !text-gray-700 text-sm rounded hover:!bg-gray-100 disabled:opacity-50"
+                        onClick={() => setShowPhoneCapture(true)}
+                        disabled={uploadingFile}
+                      >
+                        <Smartphone size={14} aria-hidden="true" />
+                        Prendre la photo avec mon téléphone
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="px-3 py-1 !bg-gray-200 !text-gray-800 text-sm rounded hover:!bg-gray-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1274,6 +1290,11 @@ const VictimDetailModal: React.FC<VictimDetailModalProps> = ({ victim, mention, 
                 </button>
               )}
             </div>
+          )}
+
+          {showPhoneCapture && tab === 'dossier' && (
+            <PhoneCaptureDialog key={currentVictim.id} victimId={currentVictim.id} kind="identity"
+              onSaved={onPhoneDocumentSaved} onClose={closePhoneCapture} />
           )}
 
           {showDocCamera && (
