@@ -11,26 +11,58 @@ export const statusLabels: Record<WorkflowStatus, string> = {
   CONSENT_REFUSED: 'Consentement refusé', READY_FOR_CARE: 'Prêt pour la prise en charge', IN_CARE: 'En cours de soins',
   TRANSFERRED: 'Transféré', CLOSURE_PENDING: 'Clôture en attente', LOST_TO_FOLLOW_UP: 'Perdu de vue', CLOSED: 'Clôturé',
 };
+
+export type PecmuStatusCode = WorkflowStatus | 'BROUILLON' | 'SOUMIS';
+const dossierStatusLabels: Record<PecmuStatusCode, string> = {
+  ...statusLabels, BROUILLON: 'Brouillon', SOUMIS: 'Soumis',
+};
+const statusCodes = new Map<string, PecmuStatusCode>();
+for (const code of Object.keys(dossierStatusLabels) as PecmuStatusCode[]) {
+  statusCodes.set(code, code);
+  statusCodes.set(dossierStatusLabels[code].toUpperCase(), code);
+}
+statusCodes.set('DRAFT', 'BROUILLON');
+statusCodes.set('SUBMITTED', 'SOUMIS');
+
+export function getPecmuFicheEditMode(fiche?: Pick<FichePecmu, 'status'> | null): 'draft' | 'unclassified' | null {
+  if (!fiche) return null;
+  const status = fiche.status?.trim();
+  if (!status || status === '-') return 'unclassified';
+  return statusCodes.get(status.toUpperCase()) === 'BROUILLON' ? 'draft' : null;
+}
+
+export function pecmuStatusPresentation(status?: string | null, workflowStatus?: string | null, medicalStatus?: string | null) {
+  const administrative = status?.trim();
+  const step = workflowStatus?.trim();
+  const ficheCode = statusCodes.get(administrative?.toUpperCase() ?? '');
+  const code = ficheCode === 'BROUILLON' || !step ? ficheCode : statusCodes.get(step.toUpperCase());
+  const label = code ? dossierStatusLabels[code] : step || medicalStatus?.trim() || administrative;
+  return { code, label: label && label !== '-' ? label : 'Statut non renseigné' };
+}
+
 export const consentTypes = {
   MEDICAL_CARE: 'Consentement à la prise en charge médicale', MEDICAL_TRANSFER: 'Consentement au transfert médical',
   MEDICAL_ACT: 'Consentement à l’acte médical', PSYCHOLOGICAL_CARE: 'Consentement à la prise en charge psychologique',
   PSYCHOLOGICAL_ACT: 'Consentement à l’acte psychologique', REFUSAL: 'Formulaire de refus', OTHER: 'Autre consentement',
 };
 export const outcomeLabels = { STABILIZED_OR_CURED: 'Stabilisé/guéri', DECEASED: 'Décédé', TRANSFERRED: 'Transféré à un niveau supérieur', LOST_TO_FOLLOW_UP: 'Perdu de vue' };
+export const outcomeDetailLabels = { CURED: 'Guéri', STABILIZED: 'Stabilisé' };
 export const medicalDocumentTypes = { INVOICE: 'Facture', MEDICAL_REPORT: 'Rapport médical', DEATH_CERTIFICATE: 'Certificat de décès', TRANSFER_NOTE: 'Note de transfert', OTHER: 'Autre document médical' };
 export type FileMetadata = { id?: number | string; type?: string; documentType?: string; originalName?: string; filename?: string; mimeType?: string; size?: number; url?: string; src?: string; file?: string; path?: string };
-export type WorkflowConsent = FileMetadata & { id: number; agent: string; consentType: keyof typeof consentTypes; consentStatus: 'SIGNED' | 'REFUSED'; consentDate?: string; notes?: string; file?: unknown; isActive?: boolean };
+export type WorkflowConsent = FileMetadata & { id: number; agent?: string | null; consentType: keyof typeof consentTypes; consentStatus: 'SIGNED' | 'REFUSED'; consentDate?: string; notes?: string; file?: unknown; isActive?: boolean };
 export type MedicalCare = {
   id: number; fichePecmuId: number; sequenceNumber: number; previousCareId?: number; admissionType?: 'STANDARD' | 'TRANSFER' | 'READMISSION';
   careMode?: 'OUTPATIENT' | 'HOSPITALIZATION'; careDate?: string; hospitalizationStartDate?: string; hospitalizationEndDate?: string;
   supervisorName?: string; careStructureName?: string; careProvince?: string; treatingDoctorName?: string; treatingDoctorPhone?: string;
   careHealthZone?: string; complaints?: string; diagnosis?: string; treatmentReceived?: string; bilanParaclinique?: string; appointmentDate1?: string; appointmentComment1?: string; appointmentDate2?: string; appointmentComment2?: string; appointmentDate3?: string; appointmentComment3?: string;
   cout?: number; observation?: string; partenaireNom?: string; partenaireTitre?: string;
-  outcome?: keyof typeof outcomeLabels; outcomeDate?: string; transferStructureName?: string; transferProvince?: string; transferHealthZone?: string; transferNotes?: string;
+  outcome?: keyof typeof outcomeLabels; outcomeDetail?: keyof typeof outcomeDetailLabels | null; outcomeDate?: string; transferStructureName?: string; transferProvince?: string; transferHealthZone?: string; transferNotes?: string;
   documents?: FileMetadata[]; examens?: FileMetadata[]; createdAt?: string;
 };
 export type WorkflowSnapshot = {
   access?: PecmuAccess;
+  supportsOutcomeDetail?: boolean;
+  closure?: { reason?: string; closureDate?: string; notes?: string | null } | null;
   medicalDecision?: { eligible?: boolean; comment?: string; decisionMakerName?: string; decisionMakerFunction?: string; decisionDate?: string };
   certification?: { certified?: boolean; certificationFile?: string };
   fiche: FichePecmu & { documents?: FileMetadata[] };
@@ -85,6 +117,61 @@ export async function loadPecmuWorkflow(fetcher: PecmuFetcher, id: number): Prom
 export async function workflowJson(fetcher: PecmuFetcher, path: string, payload: unknown, method = 'POST') {
   return fetcher(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
 }
+const evolutionKeys = new Set(['outcome', 'outcomeDate', 'transferStructureName', 'transferProvince', 'transferHealthZone', 'transferNotes']);
+
+export function splitPecmuCareEvolution(values: Record<string, unknown>, supportsOutcomeDetail?: boolean) {
+  const care: Record<string, unknown> = {};
+  const evolution: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (key === 'outcomeDetail') continue;
+    if (evolutionKeys.has(key)) evolution[key] = value;
+    else care[key] = value;
+  }
+  if (supportsOutcomeDetail === true && values.outcome) {
+    const detail = values.outcomeDetail;
+    evolution.outcomeDetail = values.outcome === 'STABILIZED_OR_CURED' && (detail === 'CURED' || detail === 'STABILIZED') ? detail : null;
+  }
+  return { care, evolution };
+}
+
+export function changedConsentFields(consent: WorkflowConsent, values: Record<string, unknown>) {
+  const changes: Record<string, unknown> = {};
+  const doctorName = typeof values.agent === 'string' ? values.agent.trim() : '';
+  if (doctorName && doctorName !== consent.agent?.trim()) changes.agent = doctorName;
+  if (values.consentType && values.consentType !== consent.consentType) {
+    changes.consentType = values.consentType;
+    changes.consentStatus = values.consentType === 'REFUSAL' ? 'REFUSED' : 'SIGNED';
+  }
+  if ('consentDate' in values && values.consentDate !== consent.consentDate?.slice(0, 10)) changes.consentDate = values.consentDate;
+  if ('notes' in values && (values.notes ?? '') !== (consent.notes ?? '')) changes.notes = values.notes ?? null;
+  return changes;
+}
+
+export function changedCareFields(care: MedicalCare, submitted: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(submitted).filter(([key, value]) => {
+    const previous = care[key as keyof MedicalCare];
+    if (typeof previous === 'string' && /Date[123]?$/.test(key)) return previous.slice(0, 10) !== value;
+    if (Array.isArray(previous) && ['complaints', 'diagnosis', 'treatmentReceived'].includes(key)) return previous.join('\n') !== value;
+    if (key === 'cout' && previous != null && previous !== '' && value != null) return Number(previous) !== value;
+    return (previous ?? '') !== (value ?? '');
+  }));
+}
+
+export function savedOrientationOptions(orientations: unknown): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const item of Array.isArray(orientations) ? orientations : []) {
+    const code = typeof item === 'string' ? item : item?.type;
+    if (typeof code === 'string' && code) result.set(code, typeof item?.label === 'string' ? item.label : code);
+  }
+  return result;
+}
+
+export function medicalOutcomeLabel(care: MedicalCare): string {
+  if (care.outcome === 'STABILIZED_OR_CURED' && care.outcomeDetail && outcomeDetailLabels[care.outcomeDetail]) {
+    return outcomeDetailLabels[care.outcomeDetail];
+  }
+  return care.outcome ? outcomeLabels[care.outcome] : 'En cours';
+}
 export function validatePecmuFile(file: File) {
   if (!file.size) throw new Error('Le fichier est vide.');
   if (!/\.(pdf|png|jpe?g)$/i.test(file.name)) throw new Error('Formats acceptés : PDF, PNG et JPEG.');
@@ -99,11 +186,11 @@ export async function createPecmuCareEpisode(fetcher: PecmuFetcher, payload: Rec
   });
 }
 
-export async function uploadPecmuFile(fetcher: PecmuFetcher, path: string, file: File) {
+export async function uploadPecmuFile(fetcher: PecmuFetcher, path: string, file: File, requestId?: string) {
   validatePecmuFile(file);
   const form = new FormData(); form.append('file', file);
   if (path.endsWith('/documents/INVOICE')) {
-    const key = invoiceRequestKeys.get(file) || crypto.randomUUID();
+    const key = requestId || invoiceRequestKeys.get(file) || crypto.randomUUID();
     invoiceRequestKeys.set(file, key);
     return fetcher(path, { method: 'POST', headers: { 'Idempotency-Key': key }, body: form });
   }
@@ -147,6 +234,31 @@ function certificationReference(value: string): string {
 export async function uploadCertificationNote(fetcher: PecmuFetcher, file: File): Promise<string> {
   const response = await uploadPecmuFile(fetcher, '/minio/files/upload', file);
   return certificationReference(extractUploadedFileReference(response, { allowSignedUrl: true }));
+}
+
+export type SavedPecmuCertification = { certified: boolean; reference?: string };
+
+export function directDocumentUrl(file: any): string | undefined {
+  const candidates = [file?.url, file?.src, file?.file, file?.path, file?.documentUrl, file?.document?.url, file?.file?.url];
+  return candidates.find(value => typeof value === 'string' && /^https?:\/\//i.test(value.trim()))?.trim();
+}
+
+export function readPecmuCertification(state: WorkflowSnapshot | null, lastSaved?: SavedPecmuCertification) {
+  const fiche = state?.fiche;
+  const note = fiche?.documents?.find(file => (file.type || file.documentType) === 'CERTIFICATION_NOTE');
+  const certified = state?.certification?.certified ?? fiche?.certification?.certified ?? undefined;
+  const reference = state?.certification?.certificationFile?.trim() || fiche?.certification?.certificationFile?.trim()
+    || fiche?.certificationFile?.trim();
+  if (certified === false || (certified === undefined && state?.currentStatus === 'NOT_CERTIFIED')) {
+    return { certified: false, reference: undefined };
+  }
+  // Older workflow responses may omit the decision while retaining previously uploaded notes.
+  if (certified === undefined && lastSaved?.certified === false) return lastSaved;
+  const activeReference = reference || lastSaved?.reference || note?.filename || directDocumentUrl(note) || note?.path;
+  return {
+    certified: certified ?? (activeReference || fiche?.incidentCertification === true || note ? true : null),
+    reference: activeReference,
+  };
 }
 
 export async function getCertificationFileUrl(fetcher: PecmuFetcher, reference: string): Promise<string> {
@@ -193,6 +305,10 @@ export async function addPsychologicalTherapySession(fetcher: PecmuFetcher, id: 
 export async function addPsychologicalHomeVisit(fetcher: PecmuFetcher, id: number, payload: Record<string, unknown>) {
   return fetcher(`${psychologicalBase}/${id}/home-visits`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
 }
+export function updatePsychologicalEntry(fetcher: PecmuFetcher, careId: number, collection: 'therapy-sessions' | 'home-visits', entryId: number, payload: Record<string, unknown>) {
+  return workflowJson(fetcher, `${psychologicalBase}/${careId}/${collection}/${entryId}`, payload, 'PUT');
+}
+
 export async function uploadPsychologicalReport(fetcher: PecmuFetcher, id: number, file: File) {
   return uploadPecmuFile(fetcher, `${psychologicalBase}/${id}/report`, file);
 }

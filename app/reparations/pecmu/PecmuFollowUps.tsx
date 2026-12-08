@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
 import { listSuivisByFiche, type PecmuFetcher, type SuiviAccompagnement } from '../services/pecmuApi';
 import { WorkflowForm, fieldClass } from './WorkflowForm';
+import { getWorkflowDraftKey, usePecmuFormDraft } from './usePecmuFormDraft';
 
 const fields = [{ key: 'avis', label: 'Avis / commentaire', type: 'textarea' as const, required: true }, { key: 'dateProchainRdv', label: 'Prochain rendez-vous', type: 'date' as const }];
 const formatDate = (value?: string) => value ? new Date(value.length === 10 ? `${value}T12:00:00` : value).toLocaleDateString('fr-FR') : '—';
@@ -19,6 +20,7 @@ export default function PecmuFollowUps({ ficheId, fetcher, version, busy, canRea
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [editing, setEditing] = useState<number | null>(null);
+  const draft = usePecmuFormDraft(canUpdate && editing !== null ? getWorkflowDraftKey(ficheId, `followup:${editing}`) : '');
   const [query, setQuery] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -66,9 +68,12 @@ export default function PecmuFollowUps({ ficheId, fetcher, version, busy, canRea
               <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Commentaires</dt><dd className="mt-1 whitespace-pre-wrap text-sm text-slate-800">{item.avis || '—'}</dd></div>
             </dl>
             {item.dateProchainRdv && <p className="text-xs text-slate-500">Prochain rendez-vous : {formatDate(item.dateProchainRdv)}</p>}
-            {editing === item.id && canUpdate && <WorkflowForm key={`${item.id}-${version}`} fields={fields} initial={item} busy={busy} submitLabel="Enregistrer la correction" onSubmit={async values => {
+            {editing === item.id && canUpdate && draft.warning && <p role="alert" className="text-sm text-red-700">{draft.warning}</p>}
+            {editing === item.id && canUpdate && !draft.ready && <p role="status" className="text-sm text-slate-500">Chargement du formulaire…</p>}
+            {editing === item.id && canUpdate && draft.ready && <WorkflowForm key={`${item.id}-${version}`} fields={fields} initial={item} restoredValues={draft.values}
+              onFieldsChange={changes => { void draft.patch(changes); }} busy={busy} submitLabel="Enregistrer la correction" onSubmit={async values => {
               const success = await save(`/suivi-accompagnement/${item.id}`, { ...values, dateProchainRdv: values.dateProchainRdv || null }, 'PUT');
-              if (success) setEditing(null);
+              if (success) { await draft.clear(); setEditing(null); }
               return success;
             }} />}
           </article>)}

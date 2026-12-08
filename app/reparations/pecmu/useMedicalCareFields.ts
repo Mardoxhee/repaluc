@@ -30,6 +30,7 @@ export function useMedicalCareFields(fetcher: PecmuFetcher, canEdit: boolean) {
   const [otherSupervisor, setOtherSupervisor] = useState<SupervisorOption & { requiresSpecification?: boolean }>({ value: 'OTHER', label: 'Autre à préciser', requiresSpecification: true });
   const [supervisorLookupFailed, setSupervisorLookupFailed] = useState(false);
   const [carePartners, setCarePartners] = useState<Array<{ id?: number; nom?: string; structure?: string; province?: string; zoneSante?: string; healthZone?: string }>>([...spreadsheetPartners]);
+  const [loadingPartners, setLoadingPartners] = useState(true);
   useEffect(() => {
     if (!canEdit) return;
     let active = true;
@@ -44,7 +45,8 @@ export function useMedicalCareFields(fetcher: PecmuFetcher, canEdit: boolean) {
     let active = true;
     void fetcher('/partenaires').then(result => {
       if (active) setCarePartners([...spreadsheetPartners, ...normalizeApiList(result)]);
-    }).catch(() => { if (active) setCarePartners([...spreadsheetPartners]); });
+    }).catch(() => { if (active) setCarePartners([...spreadsheetPartners]); })
+      .finally(() => { if (active) setLoadingPartners(false); });
     return () => { active = false; };
   }, [fetcher, canEdit]);
   const supervisorField: WorkflowField = {
@@ -57,11 +59,14 @@ export function useMedicalCareFields(fetcher: PecmuFetcher, canEdit: boolean) {
     { key: 'supervisorOtherName', label: 'Nom du superviseur', required: true, when: values => !supervisorLookupFailed && values.supervisorName === otherSupervisor.value },
     ...careFields(carePartners),
   ];
-  const normalizeSupervisorValues = (values: Record<string, any>) => {
+  const normalizeSupervisorValues = (values: Record<string, any>, allowMissing = false) => {
     const result = { ...values };
     result.supervisorName = supervisorLookupFailed || values.supervisorName !== otherSupervisor.value ? values.supervisorName : values.supervisorOtherName;
     delete result.supervisorOtherName;
-    if (!result.supervisorName?.trim()) throw new Error('Choisissez ou saisissez le nom du superviseur.');
+    if (!result.supervisorName?.trim()) {
+      if (!allowMissing || values.supervisorName === otherSupervisor.value) throw new Error('Choisissez ou saisissez le nom du superviseur.');
+      delete result.supervisorName;
+    }
     return result;
   };
 
@@ -69,5 +74,5 @@ export function useMedicalCareFields(fetcher: PecmuFetcher, canEdit: boolean) {
     if (!name || supervisorLookupFailed || supervisors.some(option => option.value === name)) return { supervisorName: name || '' };
     return { supervisorName: otherSupervisor.value, supervisorOtherName: name };
   }
-  return { careFormFields, carePartners, normalizeSupervisorValues, supervisorInitial, loadingSupervisors };
+  return { careFormFields, carePartners, normalizeSupervisorValues, supervisorInitial, loadingSupervisors, loadingPartners };
 }

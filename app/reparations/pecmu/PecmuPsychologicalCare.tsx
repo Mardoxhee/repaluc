@@ -1,15 +1,16 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Plus, Save, Upload } from 'lucide-react';
 import type { PecmuFetcher } from '../services/pecmuApi';
 import {
   addPsychologicalHomeVisit, addPsychologicalTherapySession, closePsychologicalCare,
   createPsychologicalCare, getMedicalSupervisorOptions, getPsychologicalCare,
-  PecmuApiError, updatePsychologicalCare, uploadPsychologicalReport,
+  PecmuApiError, updatePsychologicalCare, updatePsychologicalEntry, uploadPsychologicalReport,
   type PsychologicalCare, type SupervisorOption,
 } from '../services/pecmuWorkflowApi';
 import { buttonClass, fieldClass } from './WorkflowForm';
+import { getWorkflowDraftKey, usePecmuFormDraft } from './usePecmuFormDraft';
 import PecmuDocumentViewer, { type DocumentPreview } from './PecmuDocumentViewer';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -27,7 +28,6 @@ const messageFor = (error: any) => errorMessages[error?.code] || error?.message 
 const hasReport = (care: PsychologicalCare | null) => Boolean(care && (care.report || care.reportFile || care.reportName || care.reportUploaded === true || care.reportMetadata));
 
 type FormState = { supervisorName: string; supervisorOtherName: string; complaints: string; initialEvaluation: string; diagnosticHypothesis: string; therapiesReceived: string };
-const blankForm = (): FormState => ({ supervisorName: '', supervisorOtherName: '', complaints: '', initialEvaluation: '', diagnosticHypothesis: '', therapiesReceived: '' });
 
 export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, canEdit }: {
   ficheId: number; fetcher: PecmuFetcher; onChanged: () => void; canEdit: boolean;
@@ -40,13 +40,9 @@ export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, ca
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
-  const [form, setForm] = useState<FormState>(blankForm);
-  const [session, setSession] = useState({ date: today(), therapy: '', notes: '' });
-  const [visit, setVisit] = useState({ date: today(), observations: '' });
-  const [reportFile, setReportFile] = useState<File | null>(null);
-  const [postTherapyEvaluation, setPostTherapyEvaluation] = useState('');
-  const [closureDate, setClosureDate] = useState(today());
-  const [closureNotes, setClosureNotes] = useState('');
+  const [sessionId, setSessionId] = useState<number | null>(null);
+  const [visitId, setVisitId] = useState<number | null>(null);
+  const submitting = useRef(false);
   const [reload, setReload] = useState(0);
   const [reportPreview, setReportPreview] = useState<DocumentPreview | null>(null);
 
@@ -55,13 +51,6 @@ export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, ca
     try {
       const fresh = await getPsychologicalCare(fetcher, ficheId);
       setCare(fresh);
-      setForm({
-        supervisorName: fresh.supervisorName || '', supervisorOtherName: '', complaints: fresh.complaints || '',
-        initialEvaluation: fresh.initialEvaluation || '', diagnosticHypothesis: fresh.diagnosticHypothesis || '', therapiesReceived: fresh.therapiesReceived || '',
-      });
-      setPostTherapyEvaluation(fresh.postTherapyEvaluation || '');
-      setClosureDate(fresh.closureDate?.slice(0, 10) || today());
-      setClosureNotes(fresh.closureNotes || '');
     } catch (e: any) {
       const code = e instanceof PecmuApiError ? e.code : e?.code;
       const statusCode = e instanceof PecmuApiError ? e.statusCode : e?.statusCode;
@@ -87,21 +76,63 @@ export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, ca
   const sessions = Array.isArray(care?.therapySessions) ? care.therapySessions : Array.isArray((care as any)?.sessions) ? (care as any).sessions : [];
   const visits = Array.isArray(care?.homeVisits) ? care.homeVisits : Array.isArray((care as any)?.visits) ? (care as any).visits : [];
 
-  const run = async (operation: () => Promise<unknown>) => {
-    if (busy || !canEdit) return false;
+  const key = (scope: string) => canEdit && (care || (notFound && scope === 'care'))
+    ? getWorkflowDraftKey(ficheId, `psychological:${care?.id ?? 'new'}:${scope}`) : '';
+  const careDraft = usePecmuFormDraft(key('care'));
+  const sessionDraft = usePecmuFormDraft(key(`session:${sessionId ?? 'new'}`));
+  const visitDraft = usePecmuFormDraft(key(`visit:${visitId ?? 'new'}`));
+  const evaluationDraft = usePecmuFormDraft(key('evaluation'));
+  const reportDraft = usePecmuFormDraft(key('report'));
+  const closureDraft = usePecmuFormDraft(key('closure'));
+  const mainForms = care ? [careDraft, evaluationDraft, reportDraft, closureDraft] : [careDraft];
+  const pendingDrafts = canEdit && mainForms.some(draft => !draft.ready);
+  const activeForms = care ? [...mainForms, sessionDraft, visitDraft] : mainForms;
+  const warning = canEdit && (care || notFound) && activeForms.find(draft => draft.warning)?.warning;
+  const form: FormState = {
+    supervisorName: care?.supervisorName ?? '', supervisorOtherName: '', complaints: care?.complaints ?? '',
+    initialEvaluation: care?.initialEvaluation ?? '', diagnosticHypothesis: care?.diagnosticHypothesis ?? '',
+    therapiesReceived: care?.therapiesReceived ?? '', ...(canEdit ? careDraft.values : {}),
+  };
+  const savedSession = sessionId === null ? null : sessions.find((item: { id?: number }) => Number(item.id) === sessionId);
+  const savedVisit = visitId === null ? null : visits.find((item: { id?: number }) => Number(item.id) === visitId);
+  const session = {
+    date: savedSession?.date?.slice(0, 10) ?? (sessionId === null ? today() : ''), therapy: savedSession?.therapy ?? '', notes: savedSession?.notes ?? '',
+    ...sessionDraft.values,
+  };
+  const visit = {
+    date: savedVisit?.date?.slice(0, 10) ?? (visitId === null ? today() : ''), observations: savedVisit?.observations ?? '',
+    ...visitDraft.values,
+  };
+  const postTherapyEvaluation = String(evaluationDraft.values.postTherapyEvaluation ?? care?.postTherapyEvaluation ?? '');
+  const closureDate = String(closureDraft.values.closureDate ?? care?.closureDate?.slice(0, 10) ?? today());
+  const closureNotes = String(closureDraft.values.closureNotes ?? care?.closureNotes ?? '');
+  const reportFile = Array.isArray(reportDraft.files.report) ? null : reportDraft.files.report;
+  const run = async (operation: () => Promise<unknown>, ...completed: Array<{ clear: () => Promise<void> }>) => {
+    if (submitting.current || !canEdit) return false;
+    submitting.current = true;
     setBusy(true); setError('');
-    try { await operation(); setReload(value => value + 1); onChanged(); return true; }
+    try {
+      await operation();
+      await Promise.all(completed.map(draft => draft.clear()));
+      setReload(value => value + 1);
+      onChanged();
+      return true;
+    }
     catch (e: any) { setError(messageFor(e)); return false; }
-    finally { setBusy(false); }
+    finally { submitting.current = false; setBusy(false); }
   };
   const supervisorName = (values: FormState) => values.supervisorName === otherOption.value ? values.supervisorOtherName.trim() : values.supervisorName.trim();
   const saveCare = async (event: React.FormEvent) => {
     event.preventDefault();
     const name = supervisorName(form);
-    if (!name) { setError('Choisissez ou saisissez le nom du superviseur.'); return; }
+    if (!name && (!care || care.supervisorName || form.supervisorName === otherOption.value)) { setError('Choisissez ou saisissez le nom du superviseur.'); return; }
     const payload = { supervisorName: name, complaints: form.complaints, initialEvaluation: form.initialEvaluation, diagnosticHypothesis: form.diagnosticHypothesis, therapiesReceived: form.therapiesReceived };
-    if (care) await run(() => updatePsychologicalCare(fetcher, care.id, payload));
-    else if (createAllowed) await run(() => createPsychologicalCare(fetcher, { fichePecmuId: ficheId, ...payload }));
+    if (care) {
+      const corrections = Object.fromEntries(Object.entries(payload).filter(([key, value]) => value !== (care[key] ?? '')));
+      if (Object.keys(corrections).length) await run(() => updatePsychologicalCare(fetcher, care.id, corrections), careDraft);
+      else await careDraft.clear();
+    }
+    else if (createAllowed) await run(() => createPsychologicalCare(fetcher, { fichePecmuId: ficheId, ...payload }), careDraft);
   };
   const openReport = async () => {
     const report: any = care?.report;
@@ -115,56 +146,71 @@ export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, ca
 
   return <section className="space-y-5">
     {error && <div role="alert" className="border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
-    {loading ? <p role="status" className="text-sm text-slate-500">Chargement du dossier psychologique…</p> : null}
-    {!loading && notFound && <section className="space-y-3 rounded border border-slate-200 bg-white p-5">
+    {warning && <p role="alert" className="text-sm text-red-700">{warning}</p>}
+    {loading || pendingDrafts ? <p role="status" className="text-sm text-slate-500">Chargement du dossier psychologique…</p> : null}
+    {!loading && !pendingDrafts && notFound && <section className="space-y-3 rounded border border-slate-200 bg-white p-5">
       <h3 className="text-lg font-semibold">Aucune prise en charge psychologique</h3><p className="text-sm text-slate-600">Ce dossier est éligible à un suivi psychologique distinct du suivi médical.</p>
       {createAllowed ? <form onSubmit={saveCare} className="space-y-4">
-        <SupervisorSelect form={form} setForm={setForm} supervisors={supervisors} otherOption={otherOption} freeEntry={supervisorLookupFailed} disabled={busy} />
+        <SupervisorSelect form={form} update={(key, value) => { void careDraft.patch({ [key]: value }); }} supervisors={supervisors} otherOption={otherOption} freeEntry={supervisorLookupFailed} disabled={busy} />
         <button disabled={busy} className={`${buttonClass} inline-flex items-center gap-2`}><Plus size={16} />{busy ? 'Ouverture…' : 'Commencer la prise en charge psychologique'}</button>
       </form> : null}
     </section>}
-    {!loading && care && <>
+    {!loading && !pendingDrafts && care && <>
       <form onSubmit={saveCare} className="space-y-4 rounded border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-semibold">Dossier psychologique #{care.id}</h3><p className="text-sm text-slate-500">Statut : {closed ? 'Clôturé' : care.status || 'En cours'}</p></div><p className="rounded bg-primary/5 px-3 py-2 text-sm font-semibold text-primary">Séances réalisées : {care.therapyCount ?? sessions.length}</p></div>
-        {canEdit ? <SupervisorSelect form={form} setForm={setForm} supervisors={supervisors} otherOption={otherOption} freeEntry={supervisorLookupFailed} disabled={busy} /> : <div className="text-sm"><span className="text-slate-500">Superviseur</span><p>{care.supervisorName || '—'}</p></div>}
+        {canEdit ? <SupervisorSelect form={form} update={(key, value) => { void careDraft.patch({ [key]: value }); }} supervisors={supervisors} otherOption={otherOption} freeEntry={supervisorLookupFailed} disabled={busy} required={Boolean(care.supervisorName)} /> : <div className="text-sm"><span className="text-slate-500">Superviseur</span><p>{care.supervisorName || '—'}</p></div>}
         <div className="grid gap-4 md:grid-cols-2">
-          <TextArea label="Plaintes psychologiques" value={form.complaints} onChange={complaints => setForm(value => ({ ...value, complaints }))} disabled={!updateAllowed || busy} />
-          <TextArea label="Évaluation initiale" value={form.initialEvaluation} onChange={initialEvaluation => setForm(value => ({ ...value, initialEvaluation }))} disabled={!updateAllowed || busy} />
-          <TextArea label="Hypothèse diagnostique" value={form.diagnosticHypothesis} onChange={diagnosticHypothesis => setForm(value => ({ ...value, diagnosticHypothesis }))} disabled={!updateAllowed || busy} />
-          <TextArea label="Thérapies reçues" value={form.therapiesReceived} onChange={therapiesReceived => setForm(value => ({ ...value, therapiesReceived }))} disabled={!updateAllowed || busy} />
+          <TextArea label="Plaintes psychologiques" value={form.complaints} onChange={complaints => { void careDraft.patch({ complaints }); }} disabled={!updateAllowed || busy} />
+          <TextArea label="Évaluation initiale" value={form.initialEvaluation} onChange={initialEvaluation => { void careDraft.patch({ initialEvaluation }); }} disabled={!updateAllowed || busy} />
+          <TextArea label="Hypothèse diagnostique" value={form.diagnosticHypothesis} onChange={diagnosticHypothesis => { void careDraft.patch({ diagnosticHypothesis }); }} disabled={!updateAllowed || busy} />
+          <TextArea label="Thérapies reçues" value={form.therapiesReceived} onChange={therapiesReceived => { void careDraft.patch({ therapiesReceived }); }} disabled={!updateAllowed || busy} />
         </div>
         {updateAllowed && <button disabled={busy} className={`${buttonClass} inline-flex items-center gap-2`}><Save size={16} />Enregistrer le dossier psychologique</button>}
       </form>
 
       <section className="space-y-4 rounded border border-slate-200 bg-white p-5">
         <h3 className="text-lg font-semibold">Séances de thérapie</h3>
-        {sessions.length ? <ol className="space-y-3">{sessions.map((item: any, index: number) => <li key={item.id ?? index} className="border-l-2 border-primary/30 pl-4"><p className="font-medium">{item.therapy || 'Séance'}</p><p className="text-xs text-slate-500">{item.date || 'Date non renseignée'}{item.agent ? ` · ${item.agent}` : ''}</p>{item.notes && <p className="whitespace-pre-wrap text-sm">{item.notes}</p>}</li>)}</ol> : <p className="text-sm text-slate-500">Aucune séance enregistrée.</p>}
-        {updateAllowed && <form onSubmit={event => { event.preventDefault(); void run(() => addPsychologicalTherapySession(fetcher, care.id, session)).then(ok => { if (ok) setSession({ date: today(), therapy: '', notes: '' }); }); }} className="grid gap-3 border-t border-slate-100 pt-4 md:grid-cols-3">
-          <label className="text-sm">Date<input required type="date" className={fieldClass} value={session.date} onChange={e => setSession(value => ({ ...value, date: e.target.value }))} /></label>
-          <label className="text-sm">Thérapie<input required className={fieldClass} value={session.therapy} onChange={e => setSession(value => ({ ...value, therapy: e.target.value }))} /></label>
-          <label className="text-sm md:col-span-3">Notes<textarea className={fieldClass} value={session.notes} onChange={e => setSession(value => ({ ...value, notes: e.target.value }))} /></label>
-          <button disabled={busy} className={`${buttonClass} inline-flex items-center gap-2 md:col-span-3`}><Plus size={16} />Ajouter une séance</button>
+        {sessions.length ? <ol className="space-y-3">{sessions.map((item: any, index: number) => <li key={item.id ?? index} className="border-l-2 border-primary/30 pl-4"><p className="font-medium">{item.therapy || 'Séance'}</p><p className="text-xs text-slate-500">{item.date || 'Date non renseignée'}{item.agent ? ` · ${item.agent}` : ''}</p>{item.notes && <p className="whitespace-pre-wrap text-sm">{item.notes}</p>}
+          {updateAllowed && (Number(item.id) > 0 ? <button type="button" disabled={busy} className="mt-2 text-sm font-semibold text-primary" onClick={() => {
+            setSessionId(Number(item.id));
+          }}>Modifier la séance</button> : <p className="text-xs text-slate-500">Identifiant de séance manquant dans la réponse du serveur.</p>)}
+        </li>)}</ol> : <p className="text-sm text-slate-500">Aucune séance enregistrée.</p>}
+        {updateAllowed && sessionDraft.ready && <form onSubmit={event => { event.preventDefault(); void run(() => sessionId === null
+            ? addPsychologicalTherapySession(fetcher, care.id, session)
+            : updatePsychologicalEntry(fetcher, care.id, 'therapy-sessions', sessionId, session), sessionDraft).then(ok => { if (ok) setSessionId(null); }); }} className="grid gap-3 border-t border-slate-100 pt-4 md:grid-cols-3">
+          <label className="text-sm">Date<input required type="date" className={fieldClass} disabled={busy} value={session.date} onChange={e => { void sessionDraft.patch({ date: e.target.value }); }} /></label>
+          <label className="text-sm">Thérapie<input required className={fieldClass} disabled={busy} value={session.therapy} onChange={e => { void sessionDraft.patch({ ...(sessionId === null ? { date: session.date } : {}), therapy: e.target.value }); }} /></label>
+          <label className="text-sm md:col-span-3">Notes<textarea className={fieldClass} disabled={busy} value={session.notes} onChange={e => { void sessionDraft.patch({ ...(sessionId === null ? { date: session.date } : {}), notes: e.target.value }); }} /></label>
+          <button disabled={busy} className={`${buttonClass} inline-flex items-center gap-2 md:col-span-3`}>{sessionId === null ? <><Plus size={16} />Ajouter une séance</> : <><Save size={16} />Enregistrer la correction de la séance</>}</button>
+          {sessionId !== null && <button type="button" disabled={busy} onClick={() => { void sessionDraft.clear().then(() => setSessionId(null)).catch(e => setError(messageFor(e))); }} className="text-sm font-semibold text-slate-600">Annuler la correction</button>}
         </form>}
       </section>
 
       <section className="space-y-3 rounded border border-slate-200 bg-white p-5">
         <h3 className="text-lg font-semibold">Évaluation post-thérapie</h3>
-        {updateAllowed && !closed ? <form className="space-y-3" onSubmit={event => {
+        {updateAllowed ? <form className="space-y-3" onSubmit={event => {
           event.preventDefault();
-          void run(() => updatePsychologicalCare(fetcher, care.id, { postTherapyEvaluation: postTherapyEvaluation.trim() }));
+          void run(() => updatePsychologicalCare(fetcher, care.id, { postTherapyEvaluation: postTherapyEvaluation.trim() }), evaluationDraft);
         }}>
-          <TextArea label="Observations après les thérapies" value={postTherapyEvaluation} onChange={setPostTherapyEvaluation} disabled={busy} />
+          <TextArea label="Observations après les thérapies" value={postTherapyEvaluation} onChange={value => { void evaluationDraft.patch({ postTherapyEvaluation: value }); }} disabled={busy} />
           <button disabled={busy} className={buttonClass}>Enregistrer l’évaluation</button>
         </form> : <p className="whitespace-pre-wrap text-sm">{care.postTherapyEvaluation || 'Aucune évaluation enregistrée.'}</p>}
       </section>
 
       <section className="space-y-4 rounded border border-slate-200 bg-white p-5">
         <h3 className="text-lg font-semibold">Visites à domicile</h3>
-        {visits.length ? <ul className="space-y-3">{visits.map((item: any, index: number) => <li key={item.id ?? index} className="border-t border-slate-100 pt-3"><p className="font-medium">{item.date || 'Date non renseignée'}{item.agent ? ` · ${item.agent}` : ''}</p><p className="whitespace-pre-wrap text-sm text-slate-600">{item.observations}</p></li>)}</ul> : <p className="text-sm text-slate-500">Aucune visite enregistrée.</p>}
-        {updateAllowed && <form onSubmit={event => { event.preventDefault(); void run(() => addPsychologicalHomeVisit(fetcher, care.id, visit)).then(ok => { if (ok) setVisit({ date: today(), observations: '' }); }); }} className="grid gap-3 border-t border-slate-100 pt-4 md:grid-cols-2">
-          <label className="text-sm">Date<input required type="date" className={fieldClass} value={visit.date} onChange={e => setVisit(value => ({ ...value, date: e.target.value }))} /></label>
-          <label className="text-sm md:col-span-2">Observations<textarea required className={fieldClass} value={visit.observations} onChange={e => setVisit(value => ({ ...value, observations: e.target.value }))} /></label>
-          <button disabled={busy} className={`${buttonClass} inline-flex items-center gap-2 md:col-span-2`}><Plus size={16} />Ajouter une visite</button>
+        {visits.length ? <ul className="space-y-3">{visits.map((item: any, index: number) => <li key={item.id ?? index} className="border-t border-slate-100 pt-3"><p className="font-medium">{item.date || 'Date non renseignée'}{item.agent ? ` · ${item.agent}` : ''}</p><p className="whitespace-pre-wrap text-sm text-slate-600">{item.observations}</p>
+          {updateAllowed && (Number(item.id) > 0 ? <button type="button" disabled={busy} className="mt-2 text-sm font-semibold text-primary" onClick={() => {
+            setVisitId(Number(item.id));
+          }}>Modifier la visite</button> : <p className="text-xs text-slate-500">Identifiant de visite manquant dans la réponse du serveur.</p>)}
+        </li>)}</ul> : <p className="text-sm text-slate-500">Aucune visite enregistrée.</p>}
+        {updateAllowed && visitDraft.ready && <form onSubmit={event => { event.preventDefault(); void run(() => visitId === null
+            ? addPsychologicalHomeVisit(fetcher, care.id, visit)
+            : updatePsychologicalEntry(fetcher, care.id, 'home-visits', visitId, visit), visitDraft).then(ok => { if (ok) setVisitId(null); }); }} className="grid gap-3 border-t border-slate-100 pt-4 md:grid-cols-2">
+          <label className="text-sm">Date<input required type="date" className={fieldClass} disabled={busy} value={visit.date} onChange={e => { void visitDraft.patch({ date: e.target.value }); }} /></label>
+          <label className="text-sm md:col-span-2">Observations<textarea required className={fieldClass} disabled={busy} value={visit.observations} onChange={e => { void visitDraft.patch({ ...(visitId === null ? { date: visit.date } : {}), observations: e.target.value }); }} /></label>
+          <button disabled={busy} className={`${buttonClass} inline-flex items-center gap-2 md:col-span-2`}>{visitId === null ? <><Plus size={16} />Ajouter une visite</> : <><Save size={16} />Enregistrer la correction de la visite</>}</button>
+          {visitId !== null && <button type="button" disabled={busy} onClick={() => { void visitDraft.clear().then(() => setVisitId(null)).catch(e => setError(messageFor(e))); }} className="text-sm font-semibold text-slate-600">Annuler la correction</button>}
         </form>}
       </section>
 
@@ -172,8 +218,9 @@ export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, ca
         <h3 className="text-lg font-semibold">Rapport psychologique</h3>
         {hasReport(care) ? <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-100 p-3"><span className="break-all text-sm">{String(reportLabel || 'Rapport psychologique enregistré')}</span><button type="button" onClick={openReport} className="inline-flex items-center gap-2 text-sm font-semibold text-primary"><ExternalLink size={16} />Visualiser le rapport</button></div> : <p className="text-sm text-slate-500">Aucun rapport déposé.</p>}
         {downloadUrl && /^https?:\/\//i.test(downloadUrl) && <a href={downloadUrl} download={reportLabel || true} className="inline-flex items-center gap-2 text-sm font-semibold text-primary"><Download size={16} />Télécharger le rapport</a>}
-        {updateAllowed && <form onSubmit={event => { event.preventDefault(); if (reportFile) void run(() => uploadPsychologicalReport(fetcher, care.id, reportFile)).then(ok => { if (ok) setReportFile(null); }); }} className="flex flex-wrap items-end gap-3">
-          <label className="min-w-0 flex-1 text-sm">Fichier PDF, PNG ou JPEG<input required type="file" accept=".pdf,.png,.jpg,.jpeg" className={fieldClass} onChange={event => setReportFile(event.target.files?.[0] || null)} /></label>
+        {updateAllowed && <form onSubmit={event => { event.preventDefault(); if (reportFile) void run(() => uploadPsychologicalReport(fetcher, care.id, reportFile), reportDraft); }} className="flex flex-wrap items-end gap-3">
+          <label className="min-w-0 flex-1 text-sm">Fichier PDF, PNG ou JPEG<input required={!reportFile} disabled={busy} type="file" accept=".pdf,.png,.jpg,.jpeg" className={fieldClass} onChange={event => { const file = event.target.files?.[0]; if (file) void reportDraft.setFile('report', file); }} /></label>
+          {reportFile && <p className="break-all text-sm text-slate-600">Pièce sélectionnée · {reportFile.name}</p>}
           <button disabled={busy || !reportFile} className={`${buttonClass} inline-flex items-center gap-2`}><Upload size={16} />Téléverser le rapport</button>
         </form>}
       </section>
@@ -182,22 +229,23 @@ export default function PecmuPsychologicalCare({ ficheId, fetcher, onChanged, ca
       {updateAllowed && <section className="space-y-4 rounded border border-slate-200 bg-white p-5">
         <h3 className="text-lg font-semibold">Clôture psychologique</h3>
         <p className="text-sm text-slate-600">Enregistrez les informations de clôture. Le backend validera les pièces obligatoires.</p>
-        <label className="block text-sm">Date de clôture<input type="date" className={fieldClass} value={closureDate} onChange={event => setClosureDate(event.target.value)} /></label>
-        <label className="block text-sm">Notes de clôture<textarea className={fieldClass} value={closureNotes} onChange={event => setClosureNotes(event.target.value)} /></label>
-        <button type="button" disabled={busy} onClick={() => void run(() => closePsychologicalCare(fetcher, care.id, { postTherapyEvaluation, closureDate, closureNotes }))} className={buttonClass}>Clôturer le suivi psychologique</button>
+        <label className="block text-sm">Date de clôture<input type="date" className={fieldClass} disabled={busy} value={closureDate} onChange={event => { void closureDraft.patch({ closureDate: event.target.value }); }} /></label>
+        <label className="block text-sm">Notes de clôture<textarea className={fieldClass} disabled={busy} value={closureNotes} onChange={event => { void closureDraft.patch({ ...(care.closureDate ? {} : { closureDate }), closureNotes: event.target.value }); }} /></label>
+        <button type="button" disabled={busy} onClick={() => void run(() => closed
+          ? updatePsychologicalCare(fetcher, care.id, { closureDate, closureNotes })
+          : closePsychologicalCare(fetcher, care.id, { postTherapyEvaluation, closureDate, closureNotes }), closureDraft, ...(closed ? [] : [evaluationDraft]))} className={buttonClass}>{closed ? 'Enregistrer la correction de clôture' : 'Clôturer le suivi psychologique'}</button>
       </section>}
     </>}
     {reportPreview && <PecmuDocumentViewer document={reportPreview} onClose={() => setReportPreview(null)} />}
   </section>;
 }
 
-function SupervisorSelect({ form, setForm, supervisors, otherOption, freeEntry, disabled }: {
-  form: FormState; setForm: React.Dispatch<React.SetStateAction<FormState>>; supervisors: SupervisorOption[];
-  otherOption: SupervisorOption & { requiresSpecification?: boolean }; freeEntry: boolean; disabled: boolean;
+function SupervisorSelect({ form, update, supervisors, otherOption, freeEntry, disabled, required = true }: {
+  form: FormState; update: (key: keyof FormState, value: string) => void; supervisors: SupervisorOption[];
+  otherOption: SupervisorOption & { requiresSpecification?: boolean }; freeEntry: boolean; disabled: boolean; required?: boolean;
 }) {
-  const update = (key: keyof FormState, value: string) => setForm(previous => ({ ...previous, [key]: value }));
   return <div className="grid gap-3 md:grid-cols-2">
-    {freeEntry ? <label className="text-sm font-medium">Superviseur<input required disabled={disabled} className={fieldClass} value={form.supervisorName} onChange={event => update('supervisorName', event.target.value)} placeholder="Nom du superviseur" /></label> : <label className="text-sm font-medium">Superviseur<select required disabled={disabled} className={fieldClass} value={form.supervisorName} onChange={event => update('supervisorName', event.target.value)}><option value="">Sélectionner</option>{supervisors.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}<option value={otherOption.value}>{otherOption.label}</option></select></label>}
+    {freeEntry ? <label className="text-sm font-medium">Superviseur<input required={required} disabled={disabled} className={fieldClass} value={form.supervisorName} onChange={event => update('supervisorName', event.target.value)} placeholder="Nom du superviseur" /></label> : <label className="text-sm font-medium">Superviseur<select required={required} disabled={disabled} className={fieldClass} value={form.supervisorName} onChange={event => update('supervisorName', event.target.value)}><option value="">Sélectionner</option>{form.supervisorName && form.supervisorName !== otherOption.value && !supervisors.some(option => option.value === form.supervisorName) && <option value={form.supervisorName}>{form.supervisorName}</option>}{supervisors.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}<option value={otherOption.value}>{otherOption.label}</option></select></label>}
     {!freeEntry && form.supervisorName === otherOption.value && <label className="text-sm font-medium">Nom du superviseur<input required disabled={disabled} className={fieldClass} value={form.supervisorOtherName} onChange={event => update('supervisorOtherName', event.target.value)} /></label>}
     {freeEntry && <p className="self-end text-xs text-amber-700">La liste des superviseurs est indisponible ; la saisie libre reste possible.</p>}
   </div>;

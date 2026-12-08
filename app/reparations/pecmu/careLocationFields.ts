@@ -1,6 +1,7 @@
 import { healthZonesByProvince } from '../constants/healthZonesByProvince';
 import { rdcProvinces } from '../constants/provinces';
 import { normalizeText } from '../utils/mentionStats';
+import type { MedicalCare } from '../services/pecmuWorkflowApi';
 import type { WorkflowField } from './WorkflowForm';
 
 export type CarePartnerLocation = { nom?: string; structure?: string; province?: string; zoneSante?: string; healthZone?: string };
@@ -11,6 +12,24 @@ function options(items: Array<string | undefined>, selected?: string) {
 }
 
 const locationKey = (value: unknown) => normalizeText(value).replace(/[^a-z0-9]/g, '');
+
+function partnersInZone(partners: CarePartnerLocation[], province?: string, zone?: string) {
+  if (!province?.trim() || !zone?.trim()) return [];
+  return partners.filter(p => locationKey(p.province) === locationKey(province)
+    && locationKey(p.zoneSante || p.healthZone) === locationKey(zone));
+}
+
+export function initialCareLocation(province: string | undefined, partners: CarePartnerLocation[],
+  transfer?: Pick<MedicalCare, 'transferProvince' | 'transferHealthZone' | 'transferStructureName'>) {
+  if (!transfer) return { careProvince: province };
+  const destination = partnersInZone(partners, transfer.transferProvince, transfer.transferHealthZone)
+    .find(p => transfer.transferStructureName && locationKey(p.nom || p.structure) === locationKey(transfer.transferStructureName));
+  return {
+    careProvince: transfer.transferProvince,
+    careHealthZone: transfer.transferHealthZone,
+    careStructureName: destination?.nom || destination?.structure,
+  };
+}
 
 export function careLocationFields(scope: 'care' | 'transfer', partners: CarePartnerLocation[]): WorkflowField[] {
   const province = scope + 'Province';
@@ -34,9 +53,9 @@ export function careLocationFields(scope: 'care' | 'transfer', partners: CarePar
       },
     },
     {
-      key: structure, label: scope === 'care' ? 'Structure de prise en charge' : 'Structure receveuse', type: 'select', required: true,
+      key: structure, label: scope === 'care' ? 'Structure partenaire du FONAREV' : 'Structure receveuse', type: 'select', required: true,
       options: values => {
-        const matching = forProvince(values[province]).filter(p => values[zone] && locationKey(p.zoneSante || p.healthZone) === locationKey(values[zone]));
+        const matching = partnersInZone(partners, values[province], values[zone]);
         return options(matching.map(p => p.nom || p.structure), values[structure]);
       },
     },

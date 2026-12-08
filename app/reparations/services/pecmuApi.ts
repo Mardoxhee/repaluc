@@ -1,6 +1,6 @@
 "use client";
 
-import { statusLabels, type WorkflowStatus } from './pecmuWorkflowApi';
+import { pecmuStatusPresentation, type WorkflowStatus } from './pecmuWorkflowApi';
 import { readAlertSources, cleanAlertSources, type AlertSource } from './pecmuAlertSources';
 import { normalizeApiList } from '../utils/mentionStats';
 
@@ -88,6 +88,7 @@ export type FichePecmu = {
   comments?: string;
   responsibleNameAndSignature?: string;
   createdAt?: string;
+  createdBy?: string | number | null;
   updatedAt?: string;
   isActive?: boolean;
   [key: string]: any;
@@ -255,7 +256,7 @@ export const mapFichePecmuToVictimRow = (fiche: FichePecmu) => ({
   province: fiche.province,
   territoire: fiche.locality,
   adresse: fiche.victimAddress,
-  status: fiche.status === 'BROUILLON' ? 'Brouillon' : fiche.workflowStatus ? statusLabels[fiche.workflowStatus] || fiche.workflowStatus : fiche.medicalStatus || '-',
+  status: pecmuStatusPresentation(fiche.status, fiche.workflowStatus, fiche.medicalStatus).label,
   workflowStatus: fiche.workflowStatus,
   mention: 'PECMU',
   reference: `PECMU-${fiche.id}`,
@@ -267,6 +268,7 @@ export const mapFichePecmuToVictimRow = (fiche: FichePecmu) => ({
 export const mapF2ValuesToFichePecmuPayload = (values: Record<string, string>, preserveEmpty = false, sources = readAlertSources(values)): Partial<FichePecmu> => {
   const payload: Partial<FichePecmu> = {
     victimName: values.nomVictime,
+    ...(values.lucNumber !== undefined && { lucNumber: values.lucNumber }),
     age: values.age === '' && preserveEmpty ? null as any : toOptionalNumber(values.age),
     sex: values.sexe,
     province: values.province,
@@ -288,7 +290,7 @@ export const mapF2ValuesToFichePecmuPayload = (values: Record<string, string>, p
     affectedBodyParts: values.partiesCorps,
     medicalStatus: values.statutMedical,
     vitalPrognosis: values.pronosticVital,
-    otherComplaints: values.autresPlaintes || values.plaintes,
+    otherComplaints: preserveEmpty ? values.autresPlaintes ?? values.plaintes : values.autresPlaintes || values.plaintes,
     victimIdentification: toBoolean(values.identificationVictime),
     validatorName: values.validationNom,
     validatorRole: values.validationFonction,
@@ -311,10 +313,19 @@ export const mapF2ValuesToFichePecmuPayload = (values: Record<string, string>, p
   return preserveEmpty ? payload : compactPayload(payload);
 };
 
+const masterIdentityFields = new Set(['victimName', 'age', 'sex', 'province', 'locality', 'victimAddress', 'victimPhone']);
+
+export function changedF2Fields(previous: Partial<FichePecmu>, current: Partial<FichePecmu>, linked: boolean): Partial<FichePecmu> {
+  return Object.fromEntries(Object.entries(current).filter(([key, value]) =>
+    !(linked && masterIdentityFields.has(key)) && JSON.stringify(value) !== JSON.stringify(previous[key])
+  ));
+}
+
 export const mapFichePecmuToF2Values = (fiche: FichePecmu): Record<string, string> => {
   const yesNo = (value: unknown) => value === true ? 'Oui' : value === false ? 'Non' : '';
   const values: Record<string, string> = {
     nomVictime: fiche.victimName || '',
+    lucNumber: fiche.lucNumber || '',
     age: fiche.age == null ? '' : String(fiche.age),
     sexe: fiche.sex || '',
     province: fiche.province || '',
@@ -354,29 +365,40 @@ export const mapFichePecmuToF2Values = (fiche: FichePecmu): Record<string, strin
   return values;
 };
 
-export const listFichesPecmu = async (
+type FicheListParams = { page: number; limit: number; search?: string; filters?: PecmuFilterRule[]; signal?: AbortSignal };
+
+export const getFichesPecmuPage = async (
   fetcher: PecmuFetcher,
-  params: { page: number; limit: number; search?: string; filters?: PecmuFilterRule[] }
+  params: FicheListParams,
 ) => {
   const query = buildFichePecmuQuery(params);
-  const response = await fetcher(`/fiche-pecmu?${query}`);
+  const response = await fetcher(`/fiche-pecmu?${query}`, params.signal ? { signal: params.signal } : undefined);
   if (!response) return null;
-
-  const rows = normalizeApiList(response)
-    .filter((item: FichePecmu) => item.access?.canRead !== false)
-    .map((item: FichePecmu) => mapFichePecmuToVictimRow(item));
+  const payload = response.data && !Array.isArray(response.data) ? response.data : response;
+  if (![payload, payload.data, payload.rows, payload.items].some(Array.isArray)) {
+    throw new Error('La liste des fiches PECMU reçue est illisible.');
+  }
+  const fiches: FichePecmu[] = normalizeApiList(payload);
   return {
     response,
-    rows,
-    meta: normalizePecmuMeta(response, {
+    fiches,
+    meta: normalizePecmuMeta(response.meta ? response : payload, {
       page: params.page,
       limit: params.limit,
-      total: rows.length,
+      total: fiches.length,
       totalPages: 1,
       hasNextPage: false,
       hasPreviousPage: params.page > 1,
-    }, rows.length),
+    }, fiches.length),
   };
+};
+
+export const listFichesPecmu = async (fetcher: PecmuFetcher, params: FicheListParams) => {
+  const result = await getFichesPecmuPage(fetcher, params);
+  if (!result) return null;
+  const { response, fiches, meta } = result;
+  const rows = fiches.filter(item => item.access?.canRead !== false).map(mapFichePecmuToVictimRow);
+  return { response, rows, meta };
 };
 
 export const createFichePecmu = async (fetcher: PecmuFetcher, values: Record<string, string>, victimId?: number, options: { status?: 'BROUILLON'; sources?: AlertSource[]; confirmDuplicate?: boolean } = {}) => {
@@ -384,7 +406,7 @@ export const createFichePecmu = async (fetcher: PecmuFetcher, values: Record<str
   const payload = mapF2ValuesToFichePecmuPayload(values, false, sources);
   if (status) (payload as Record<string, unknown>).status = status;
   if (victimId) {
-    for (const key of ['victimName', 'age', 'sex', 'province', 'locality', 'victimAddress', 'victimPhone'] as const) delete payload[key];
+    for (const key of masterIdentityFields) delete payload[key];
     (payload as Record<string, unknown>).victimeId = victimId;
   }
   const response = await fetcher('/fiche-pecmu', {

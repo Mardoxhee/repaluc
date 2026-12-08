@@ -17,6 +17,22 @@ test('generic alert creation never sends protected workflow fields', () => {
   assert.equal(payload.violationType, 'Valeur personnalisée');
   assert.equal(payload.highFever, false);
 });
+test('saving F2 changes preserves other stages, legacy values and the identity of a linked victim', async () => {
+  const fiche = { id: 35, status: 'SOUMIS', victimName: 'A', lucNumber: 'L-12', otherComplaints: 'Observation',
+    certificationFile: 'cert.pdf', incidentPeriod: 'Saison sèche', highFever: false };
+  const values = ficheApi.mapFichePecmuToF2Values(fiche);
+  assert.equal(values.lucNumber, 'L-12');
+  const before = ficheApi.mapF2ValuesToFichePecmuPayload(values, true);
+  const after = ficheApi.mapF2ValuesToFichePecmuPayload({ ...values, nomVictime: 'B', lucNumber: 'L-13', autresPlaintes: '' }, true);
+  assert.deepEqual(ficheApi.changedF2Fields(before, after, false), { victimName: 'B', lucNumber: 'L-13', otherComplaints: '' });
+  const changes = ficheApi.changedF2Fields(before, after, true);
+  await ficheApi.updateFichePecmu(async (path, options) => {
+    assert.equal(path, '/fiche-pecmu/35');
+    assert.equal(options.method, 'PUT');
+    assert.deepEqual(JSON.parse(options.body), { lucNumber: 'L-13', otherComplaints: '' });
+    return { ...fiche, ...changes };
+  }, fiche.id, changes, true);
+});
 test('general updates reject protected fields before making requests', async () => {
   for (const field of ['incidentCertification', 'consentement', 'certificationNote', 'pecmuDecision']) {
     await assert.rejects(ficheApi.updateFichePecmu(async () => { throw Error('Must not request'); }, 1, { [field]: 'value' }), /actions dédiées/);
@@ -30,6 +46,30 @@ test('submitting a PECMU draft only patches its status to SOUMIS', async () => {
     assert.deepEqual(JSON.parse(options.body), { status: 'SOUMIS' });
     return undefined;
   }, 42);
+});
+test('an existing fiche without an administrative status can resume F2 independently of its care step', () => {
+  for (const status of [undefined, null, '', '  ', '-']) {
+    const fiche = { id: 42, status, workflowStatus: 'IN_CARE' };
+    assert.equal(api.getPecmuFicheEditMode(fiche), 'unclassified');
+    assert.equal(api.pecmuStatusPresentation(status, fiche.workflowStatus).code, 'IN_CARE');
+  }
+  for (const status of ['BROUILLON', 'Brouillon', ' draft ']) {
+    assert.equal(api.getPecmuFicheEditMode({ status }), 'draft');
+  }
+  for (const status of ['SOUMIS', 'SUBMITTED', 'CLOSED', 'STATUT_INCONNU']) {
+    assert.equal(api.getPecmuFicheEditMode({ status }), null);
+  }
+  assert.equal(api.getPecmuFicheEditMode(undefined), null);
+});
+test('PECMU status badges distinguish a draft, the current care step and a submitted file without a step', () => {
+  const label = (status, step, medical) => api.pecmuStatusPresentation(status, step, medical).label;
+  assert.equal(label('BROUILLON', 'CERTIFICATION_PENDING'), 'Brouillon');
+  assert.equal(label('SOUMIS', 'IN_CARE', 'Traitement en cours'), 'En cours de soins');
+  assert.equal(label('SOUMIS', 'CLOSED'), 'Clôturé');
+  assert.equal(label('SOUMIS', undefined), 'Soumis');
+  assert.equal(label(undefined, undefined, 'Était déjà traité'), 'Était déjà traité');
+  assert.equal(label(undefined, 'Étape pilote'), 'Étape pilote');
+  assert.equal(label(null, null, null), 'Statut non renseigné');
 });
 test('workflow GET orders any number of transferred episodes and preserves server actions', async () => {
   const state = await api.loadPecmuWorkflow(async path => {
@@ -127,6 +167,27 @@ test('certification rejects missing MinIO references and does not send a success
   await assert.rejects(api.certifyPecmuAlert(async () => { requests++; }, 42, true), /note de certification/);
   assert.equal(requests, 0);
 });
+test('editing a certification reuses its stored note and a refusal omits the archived file', async () => {
+  const fiche = { id: 42, documents: [{ type: 'CERTIFICATION_NOTE', filename: 'archive.pdf' }] };
+  const state = { fiche, currentStatus: 'IN_CARE', certification: { certified: true, certificationFile: 'current.pdf' } };
+  const saved = api.readPecmuCertification(state);
+  assert.deepEqual(saved, { certified: true, reference: 'current.pdf' });
+  const payloads = [];
+  const fetcher = async (path, options) => {
+    assert.equal(path, '/fiche-pecmu/42/certification');
+    assert.equal(options.method, 'POST');
+    payloads.push(JSON.parse(options.body));
+  };
+  await api.certifyPecmuAlert(fetcher, 42, true, saved.reference);
+  await api.certifyPecmuAlert(fetcher, 42, false, saved.reference);
+  assert.deepEqual(payloads, [{ certified: true, certificationFile: 'current.pdf' }, { certified: false }]);
+  const refused = { certified: false, reference: undefined };
+  assert.deepEqual(api.readPecmuCertification({ ...state, certification: refused }, saved), refused);
+  assert.deepEqual(api.readPecmuCertification({ fiche, currentStatus: 'NOT_CERTIFIED' }, saved), refused);
+  assert.deepEqual(api.readPecmuCertification({ fiche, currentStatus: 'IN_CARE' }, refused), refused);
+  assert.equal(api.readPecmuCertification({ fiche, currentStatus: 'IN_CARE' }).reference, 'archive.pdf');
+  assert.equal(api.readPecmuCertification({ fiche: { id: 42 }, currentStatus: 'CERTIFICATION_PENDING' }).certified, null);
+});
 test('certification with a filename-only upload resolves the URL on consultation', async () => {
   const requests = [];
   const signedUrl = 'https://storage.example/bucket/server.pdf?X-Amz-Signature=fresh';
@@ -184,23 +245,11 @@ test('PECMU dashboard statistics use the dedicated endpoint and preserve zero co
   }
   await assert.rejects(ficheApi.getFichePecmuStatistics(async () => { throw new Error('Unavailable'); }), /Unavailable/);
 });
-test('workflow tabs unlock progressively and refusal never unlocks medical care', () => {
-  const allowed = api.isWorkflowTabAvailable;
-  assert.equal(allowed('CERTIFICATION_PENDING', 'decision'), false);
-  assert.equal(allowed('NOT_CERTIFIED', 'decision'), false);
-  assert.equal(allowed('MEDICAL_DECISION_PENDING', 'decision'), true);
-  assert.equal(allowed('NOT_ELIGIBLE', 'consents'), false);
-  assert.equal(allowed('CONSENT_PENDING', 'consents'), true);
-  assert.equal(allowed('CONSENT_REFUSED', 'care'), false);
-  assert.equal(allowed('READY_FOR_CARE', 'care'), true);
-  assert.equal(allowed('READY_FOR_CARE', 'followups'), false);
-  for (const status of ['IN_CARE', 'TRANSFERRED', 'CLOSURE_PENDING', 'LOST_TO_FOLLOW_UP']) {
-    assert.equal(allowed(status, 'followups'), true);
-    assert.equal(allowed(status, 'orientations'), false);
+test('every dossier tab stays available when correcting earlier or later steps', () => {
+  const tabs = ['identity', 'certification', 'decision', 'consents', 'care', 'psychological', 'followups', 'closure', 'orientations', 'history', 'readmission'];
+  for (const status of Object.keys(api.statusLabels)) {
+    for (const tab of tabs) assert.equal(api.isWorkflowTabAvailable(status, tab), true, `${status}: ${tab}`);
   }
-  assert.equal(allowed('CLOSED', 'orientations'), true);
-  assert.equal(allowed('CLOSED', 'care'), true);
-  assert.equal(allowed('CERTIFICATION_PENDING', 'history'), true);
 });
 
 test('F2 preserves ordered alert sources and removes legacy top-level fields from writes', async () => {
@@ -254,6 +303,41 @@ test('medical readmission retries the creation with the same idempotency key and
   assert.equal(seen.size, 1);
 });
 
+test('all admission modes keep clinical outcome detail on the evolution PUT after creating the episode', async () => {
+  for (const mode of ['STANDARD', 'TRANSFER', 'READMISSION']) {
+    const inputs = { admissionType: mode, outcome: 'STABILIZED_OR_CURED', outcomeDetail: 'CURED', outcomeDate: '2026-12-08' };
+    if (mode !== 'STANDARD') inputs.previousCareId = 12;
+    const { care, evolution } = api.splitPecmuCareEvolution(inputs, true);
+    const requests = [];
+    const fetcher = async (path, options) => { requests.push([options.method, path, JSON.parse(options.body)]); return { id: 13 }; };
+    const created = await api.createPecmuCareEpisode(fetcher, care, 'test-opening');
+    await api.workflowJson(fetcher, `/acte-medical-pecmu/${created.id}`, evolution, 'PUT');
+    assert.deepEqual(requests, [
+      ['POST', '/acte-medical-pecmu', { admissionType: mode, ...(mode === 'STANDARD' ? {} : { previousCareId: 12 }) }],
+      ['PUT', '/acte-medical-pecmu/13', { outcome: 'STABILIZED_OR_CURED', outcomeDate: '2026-12-08', outcomeDetail: 'CURED' }],
+    ]);
+  }
+});
+
+test('supports clearing and changing an evolution detail while keeping the old medical API payload compatible', () => {
+  const outcome = 'STABILIZED_OR_CURED';
+  for (const detail of ['CURED', 'STABILIZED', undefined, '']) {
+    const { evolution } = api.splitPecmuCareEvolution({ outcome, outcomeDetail: detail }, true);
+    assert.equal(evolution.outcomeDetail, detail || null);
+    assert.deepEqual(api.splitPecmuCareEvolution({ outcome, outcomeDetail: detail }, false).evolution, { outcome });
+  }
+  for (const outcome of ['DECEASED', 'TRANSFERRED', 'LOST_TO_FOLLOW_UP']) {
+    const values = { outcome, outcomeDetail: 'CURED' };
+    assert.deepEqual(api.splitPecmuCareEvolution(values, true).evolution, { outcome, outcomeDetail: null });
+    assert.deepEqual(api.splitPecmuCareEvolution(values).evolution, { outcome });
+  }
+  assert.deepEqual(api.splitPecmuCareEvolution({ outcomeDetail: 'CURED' }, true), { care: {}, evolution: {} });
+  assert.equal(api.medicalOutcomeLabel({ outcome }), 'Stabilisé/guéri');
+  assert.equal(api.medicalOutcomeLabel({ outcome, outcomeDetail: 'CURED' }), 'Guéri');
+  assert.equal(api.medicalOutcomeLabel({ outcome, outcomeDetail: 'STABILIZED' }), 'Stabilisé');
+  assert.equal(api.medicalOutcomeLabel({ outcome: 'DECEASED', outcomeDetail: 'CURED' }), 'Décédé');
+});
+
 test('invoice retry keeps the key when storage succeeded and the HTTP response was lost', async () => {
   const invoices = ['un.pdf', 'deux.jpg'].map(name => new File(['fichier'], name));
   const uploaded = new WeakSet();
@@ -292,4 +376,50 @@ test('care and transfer select preserve partner-only and historical locations', 
     assert.deepEqual(province.resetOnChange, [zone.key, structure.key]);
     assert.deepEqual(zone.resetOnChange, [structure.key]);
   }
+});
+
+test('resuming care after a lost invoice response skips accepted documents and reuses the invoice key after reload', async () => {
+  const { draftInvoices, newInvoiceSlot, sendCareDraftFiles } = require('../app/reparations/pecmu/pecmuCareDraft.ts');
+  const report = new File(['rapport'], 'rapport.pdf');
+  const first = newInvoiceSlot();
+  const second = newInvoiceSlot();
+  const draft = {
+    values: {}, files: { [first]: new File(['1'], 'une.pdf'), [second]: new File(['2'], 'deux.pdf') },
+    async setFile(slot) { delete this.files[slot]; },
+    async patch(patch) { Object.assign(this.values, patch); },
+  };
+  const requests = [];
+  const fetcher = async (path, options) => {
+    requests.push({ path, name: options.body.get('file').name, key: options.headers?.['Idempotency-Key'] });
+    if (requests.length === 3) throw Error('Réponse perdue');
+  };
+  await assert.rejects(sendCareDraftFiles(fetcher, 7, 13, draft, { MEDICAL_REPORT: report }), /deux.pdf.*perdue/);
+  assert.deepEqual(draftInvoices(draft).map(([slot]) => slot), [second]);
+  draft.files[second] = new File(['2'], 'deux.pdf');
+  await sendCareDraftFiles(fetcher, 7, 13, draft, { MEDICAL_REPORT: new File(['rapport'], 'rapport.pdf') });
+  assert.deepEqual(requests.map(req => req.name), ['rapport.pdf', 'une.pdf', 'deux.pdf', 'deux.pdf']);
+  assert.ok(requests[2].key && requests[2].key !== requests[1].key);
+  assert.equal(requests[3].key, requests[2].key);
+  assert.deepEqual(draft.files, {});
+});
+
+test('a new medical episode requires its own zone and partner', () => {
+  const { initialCareLocation, careLocationFields } = require('../app/reparations/pecmu/careLocationFields.ts');
+  const partners = [{ nom: 'Centre partenaire', province: 'Ituri', zoneSante: 'Bunia' }];
+  const initial = initialCareLocation('Ituri', partners);
+  assert.deepEqual(initial, { careProvince: 'Ituri' });
+  const [, zone, structure] = careLocationFields('care', partners);
+  assert.ok(zone.required && structure.required);
+  assert.deepEqual(structure.options(initial), {});
+  assert.deepEqual(structure.options({ ...initial, careHealthZone: 'Bunia' }), { 'Centre partenaire': 'Centre partenaire' });
+});
+
+test('a transfer only preselects a partner listed in the receiving zone', () => {
+  const { initialCareLocation } = require('../app/reparations/pecmu/careLocationFields.ts');
+  const transfer = { transferProvince: 'Sud-Kivu', transferHealthZone: 'KADUTU', transferStructureName: 'CENTRE MÉDICAL' };
+  const base = { careProvince: 'Sud-Kivu', careHealthZone: 'KADUTU' };
+  const local = [{ nom: 'Centre médical', province: 'Sud-Kivu', zoneSante: 'Ibanda' }];
+  assert.deepEqual(initialCareLocation('Ituri', local, transfer), { ...base, careStructureName: undefined });
+  const fetched = { structure: 'Centre médical', province: 'Sud Kivu', healthZone: 'Kadutu' };
+  assert.deepEqual(initialCareLocation('Ituri', [...local, fetched], transfer), { ...base, careStructureName: 'Centre médical' });
 });

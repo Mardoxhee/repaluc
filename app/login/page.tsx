@@ -74,7 +74,9 @@ export default function LoginPage() {
       if (merged?.token) localStorage.setItem('token', merged.token);
       if (effectiveUser) localStorage.setItem('usr', JSON.stringify(effectiveUser));
       if (merged?.userAuthorisation) localStorage.setItem('auth', JSON.stringify(merged.userAuthorisation));
+      else localStorage.removeItem('auth');
       if (merged?.applications) localStorage.setItem('apps', JSON.stringify(merged.applications));
+      else localStorage.removeItem('apps');
 
       rememberLocalSession(localStorage, username);
       try {

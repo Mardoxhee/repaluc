@@ -29,6 +29,20 @@ const onlyOkResponses = {
  */
 const apiPath = new URL(process.env.NEXT_PUBLIC_API_BASE_URL || '/', 'http://localhost').pathname.replace(/\/$/, '');
 const runtimeCaching: RuntimeCaching[] = [
+  // Les rapports de supervision et l’annuaire sont réservés au superviseur de la session.
+  {
+    matcher: ({ request, url }) => request.method === "GET" && url.pathname.startsWith(apiPath + '/') &&
+      /^\/fiche-pecmu\/supervision\/(?:agents|statistiques)\/?$/.test(url.pathname.slice(apiPath.length)),
+    handler: new NetworkOnly(),
+  },
+  // Le périmètre et les compteurs du registre dépendent du compte connecté.
+  // Le repli hors ligne est géré dans la page, sans réutiliser une réponse d'un autre compte.
+  {
+    matcher: ({ request, url }) => request.method === "GET" && request.cache === "no-store" &&
+      url.pathname.startsWith(apiPath + '/') &&
+      /^\/fiche-pecmu(?:\/registre\/synthese)?\/?$/.test(url.pathname.slice(apiPath.length)),
+    handler: new NetworkOnly(),
+  },
   // Le statut et la photo sont propres à chaque transfert. Seules les lectures
   // entrent dans les règles de cache ci-dessous, les écritures vont déjà au réseau.
   {

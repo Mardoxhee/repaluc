@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { ChevronDown } from 'lucide-react';
-import { outcomeLabels, type MedicalCare } from '../services/pecmuWorkflowApi';
+import { medicalOutcomeLabel, type MedicalCare } from '../services/pecmuWorkflowApi';
 
 type Field = [keyof MedicalCare, string, ('date' | 'list' | 'cost')?];
 const present = (value: unknown) => value != null && String(value).trim() !== '';
@@ -35,7 +35,7 @@ export default function PecmuCareCard({ care, children }: { care: MedicalCare; c
       <div className="min-w-0 flex-1">
         <h3 className="break-words font-semibold text-slate-900">{care.careStructureName || `Prise en charge ${care.sequenceNumber}`}</h3>
         <p className="mt-1 text-sm text-slate-500">{[care.admissionType === 'READMISSION' ? 'Réadmission après rechute' : care.admissionType === 'TRANSFER' ? 'Après transfert' : null, mode, care.careProvince, care.careHealthZone].filter(Boolean).join(' · ')}</p>
-        <span className="mt-2 inline-block rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">{care.outcome ? outcomeLabels[care.outcome] : 'En cours'}</span>
+        <span className="mt-2 inline-block rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">{medicalOutcomeLabel(care)}</span>
       </div>
       <ChevronDown size={20} aria-hidden="true" className="shrink-0 text-primary transition-transform group-open:rotate-180 motion-reduce:transition-none" />
     </summary>

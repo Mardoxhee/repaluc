@@ -1,11 +1,17 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { RefreshCw, BellRing, HeartPulse, FolderCheck, Network, Activity, ShieldCheck, BedDouble, Save } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import StatCard from './dashboard/StatCard';
 import { getFichePecmuStatistics, type PecmuStatistics } from '../services/pecmuApi';
 import { pecmuRequest } from '../services/pecmuWorkflowApi';
+import { usePecmuSupervisorSession } from '../pecmu/usePecmuSupervisorSession';
+
+const PecmuManagementPanel = dynamic(() => import('../pecmu/PecmuManagementPanel'), {
+  loading: () => <p role="status" className="p-4 text-sm text-slate-500">Chargement du suivi des agents…</p>,
+});
 
 interface DashboardVictimesPecmuProps {
   onSelectAgentReparation?: (fullName: string) => void;
@@ -47,7 +53,27 @@ function MetricChart({ metrics, stats, loading }: { metrics: Metric[]; stats: Pe
   </>;
 }
 
+export function PecmuSupervisorDashboard() {
+  const [view, setView] = useState<'agents' | 'overview'>('agents');
+  return <div className="min-w-0 space-y-5">
+    <div role="group" aria-label="Vues du tableau de bord PECMU" className="inline-flex max-w-full gap-1 rounded-lg border border-slate-200 bg-white p-1">
+      {([{ key: 'agents', label: 'Suivi des agents' }, { key: 'overview', label: 'Vue d’ensemble' }] as const).map(tab =>
+        <button key={tab.key} type="button" aria-pressed={view === tab.key} onClick={() => setView(tab.key)}
+          className={`rounded-md px-3 py-2 text-sm font-semibold focus-visible:outline-primary ${view === tab.key ? 'bg-primary/10 text-primary-700' : 'text-slate-600 hover:bg-slate-50'}`}>
+          {tab.label}
+        </button>)}
+    </div>
+    {view === 'agents' ? <PecmuManagementPanel /> : <PecmuOverview />}
+  </div>;
+}
+
 export default function DashboardVictimesPecmu(_props: DashboardVictimesPecmuProps) {
+  const session = usePecmuSupervisorSession();
+  if (session === undefined) return <p role="status" className="text-sm text-slate-500">Chargement du tableau de bord…</p>;
+  return session ? <PecmuSupervisorDashboard key={session} /> : <PecmuOverview />;
+}
+
+function PecmuOverview() {
   const [stats, setStats] = useState<PecmuStatistics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
